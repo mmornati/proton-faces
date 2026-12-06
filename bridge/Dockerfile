@@ -15,9 +15,13 @@
 FROM oven/bun:1.4@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d AS build
 
 ARG SDK_REPO=https://github.com/ProtonDriveApps/sdk.git
-# SDK pinned to the commit behind the cli/v0.8.0 tag (resolved 2026-09-10).
+# SDK pinned to the commit behind the cli/v0.8.0 tag. Upstream rewrote its history after
+# 2026-09-10: the tag moved from 5491f2e to 29eeb2c (same author date and message; the
+# trees differ only by removed .eslintrc.js files and an added client/js/bun.lock, none
+# of which the bridge uses), and 5491f2e is no longer reachable from any ref, so the
+# shallow clone below could not check it out. Re-resolved 2026-12-06.
 # Keep the ARG so testing can point at a fork; the default must stay a full SHA.
-ARG SDK_REF=5491f2eea473acaaa86b5969774b84610a37bd46
+ARG SDK_REF=29eeb2cc74d71948fcd70723aa155ef193fb773d
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git ca-certificates \
