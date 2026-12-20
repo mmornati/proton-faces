@@ -23,24 +23,50 @@ router = APIRouter()
 def api_search(q: str, limit: int = 60, offset: int = 0,
                 person: list[int] | None = Query(None), place: str | None = None,
                 tag: str | None = None, date_from: int | None = None, date_to: int | None = None,
-                only_favorites: bool = False,
+                only_favorites: bool = False, sort: str = "relevance", detect_place: bool = True,
                 user: CurrentUser = Depends(require_user)):
-    """Semantic text search over photo captions, optionally within filters."""
+    """Semantic text search over photo captions, optionally within filters.
+
+    A city of the library named in ``q`` ("maison willems") restricts the search to
+    the photos taken there and the rest of ``q`` ranks them (``detect_place=false``
+    turns this off; an explicit ``place`` filter wins). ``sort`` is ``relevance``,
+    ``date_desc`` or ``date_asc``: the date orders sort the best matches by date.
+    """
+    import search_query
+
     q = (q or "").strip()
     if not q:
         raise HTTPException(400, "q required")
+    if sort not in api.SEARCH_SORTS:
+        raise HTTPException(400, f"sort must be one of {', '.join(api.SEARCH_SORTS)}")
+    parsed = search_query.ParsedQuery(text=q)
+    if detect_place and not place:
+        parsed = search_query.parse(q, api._city_index())
+    filters = api._photo_filters(person, place, tag, date_from, date_to, only_favorites, user.id)
+    interpreted = {"place": parsed.city, "query": parsed.text} if parsed.city else None
+    if parsed.city and not parsed.text:
+        rows = api.photos_in_places(parsed.places, limit=api._clamp_search_limit(limit),
+                                    offset=api._clamp_offset(offset), oldest_first=(sort == "date_asc"),
+                                    **filters)
+        out = api._search_results([(r["uid"], None, r) for r in rows], user.id)
+        out["interpreted"] = interpreted
+        return out
     try:
         with telemetry.search_timer("text", "embed"):
-            vec = api.embed_text(q)
+            vec = api.embed_text(parsed.text)
     except Exception as exc:
         log.warning("clip text embed failed: %s", exc)
         raise HTTPException(503, "CLIP model unavailable")
     allowed = None
-    if person or place or tag or date_from is not None or date_to is not None or only_favorites:
-        allowed = api.filtered_photo_uids(**api._photo_filters(
-            person, place, tag, date_from, date_to, only_favorites, user.id))
+    if parsed.city:
+        allowed = api.photo_uids_in_places(parsed.places, **filters)
+    elif person or place or tag or date_from is not None or date_to is not None or only_favorites:
+        allowed = api.filtered_photo_uids(**filters)
     with telemetry.search_timer("text", "match"):
-        return api._semantic_search(vec, limit, user.id, offset, allowed)
+        out = api._semantic_search(vec, limit, user.id, offset, allowed, sort)
+    if interpreted:
+        out["interpreted"] = interpreted
+    return out
 
 
 _pixel_cap_applied = False

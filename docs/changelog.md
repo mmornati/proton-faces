@@ -6,6 +6,15 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 
 ## Unreleased
 
+### Added
+
+- Search reads a city of your library in the query: "maison à Willems" ranks the houses among the photos taken in Willems, and "Willems" alone lists them by date. A **Place** chip shows the city and removes it with one click.
+- Search results can be sorted by date (newest or oldest first) as well as by best match.
+
+### Fixed
+
+- "On this day" no longer shows above search results.
+
 ## 1.6.0 — 2026-12-20
 
 Highlights: search and interface in French, combined filters, multi-select, undo a merge / split a person, a date scrubber on the timeline, an admin area usable on phones, and a strict script CSP.

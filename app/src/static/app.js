@@ -495,7 +495,7 @@ const _MONTH_FMT = new Intl.DateTimeFormat(undefined, { month: "long", year: "nu
 function _gridHtml(list) {
   let out = "";
   for (const p of list) {
-    if (p.score === undefined && p.capture_time) {
+    if ((p.score == null || _searchByDate()) && p.capture_time) {
       const d = new Date(p.capture_time * 1000);
       const key = d.getFullYear() * 12 + d.getMonth();
       if (key !== _gridMonth) {
@@ -701,7 +701,7 @@ function cardHtml(p) {
       <button class="starbtn${p.favorited_by_me ? " on" : ""}" data-uid="${esc(p.uid)}" title="Favorite" aria-label="Favorite" aria-pressed="${p.favorited_by_me ? "true" : "false"}">${_STAR_SVG}</button>
       ${p.face_count > 0 ? `<button class="facebadge" data-uid="${esc(p.uid)}">${p.face_count === 1 ? "1 face" : p.face_count + " faces"}</button>` : ""}
       <div class="cardmeta"><div class="date">${fmtDate(p.capture_time)}</div>${p.place ? `<div class="place">${esc(p.place)}</div>` : ""}</div>
-      ${p.score !== undefined ? `<div class="score">${(p.score * 100).toFixed(0)}%</div>` : ""}
+      ${p.score != null ? `<div class="score">${(p.score * 100).toFixed(0)}%</div>` : ""}
     </div>`;
 }
 
@@ -1350,6 +1350,43 @@ async function loadMemories() {
 
 let _photosAbort = null;
 
+// Text search options: the sort order, and the city the server read in the query.
+state.searchSort = "relevance";
+state.searchIgnorePlace = false;
+
+function _searchByDate() {
+  return !!state.q && state.searchSort !== "relevance";
+}
+
+function _searchUrl(q, offset) {
+  let url = `/api/search?q=${encodeURIComponent(q)}&limit=${photoPage}&offset=${offset}${_filterQS()}`;
+  if (state.searchSort !== "relevance") url += `&sort=${state.searchSort}`;
+  if (state.searchIgnorePlace) url += "&detect_place=false";
+  return url;
+}
+
+function _renderSearchOpts(interpreted) {
+  const box = $("#searchopts");
+  box.hidden = !state.q;
+  $("#s-sort").value = state.searchSort;
+  const hint = $("#searchplace");
+  hint.hidden = !(interpreted && interpreted.place);
+  if (!hint.hidden) {
+    hint.innerHTML = `<span class="fchip"><span>Place</span> <b data-noi18n>${esc(interpreted.place)}</b>` +
+      `<button type="button" id="s-noplace" aria-label="Search everywhere" title="Search everywhere">&times;</button></span>`;
+  }
+}
+
+$("#s-sort").addEventListener("change", (e) => {
+  state.searchSort = e.target.value;
+  if (state.q) loadPhotos();
+});
+$("#searchplace").addEventListener("click", (e) => {
+  if (!e.target.closest("#s-noplace")) return;
+  state.searchIgnorePlace = true;
+  loadPhotos();
+});
+
 async function loadPhotos() {
   resetPhotoPaging();
   _feedGen++;
@@ -1362,10 +1399,10 @@ async function loadPhotos() {
   _photosAbort = abort;
   const src = state.photoSource || { type: "all" };
   // "On this day" belongs above today's photos, not above a jumped-to month.
-  if (src.type === "all" && !state.beforeTs) loadMemories(); else $("#memorieswrap").style.display = "none";
+  if (src.type === "all" && !state.beforeTs && !state.q) loadMemories(); else $("#memorieswrap").style.display = "none";
   let url;
   if (state.q) {
-    url = `/api/search?q=${encodeURIComponent(state.q)}&limit=${photoPage}&offset=0${_filterQS()}`;
+    url = _searchUrl(state.q, 0);
   } else if (src.type === "filter") {
     url = `/api/photos?limit=${photoPage}&offset=0${_filterQS()}`;
   } else if (src.type === "album") {
@@ -1396,6 +1433,7 @@ async function loadPhotos() {
     }
     if (abort.signal.aborted) return;
     const rows = data.results || data.photos || [];
+    _renderSearchOpts(state.q ? data.interpreted : null);
     renderPhotos(rows, false);
     state.photos = rows;
     _attachTopSentinel();
@@ -1417,7 +1455,7 @@ async function loadMorePhotos() {
     const src = state.photoSource || { type: "all" };
     let url;
     if (q) {
-      url = `/api/search?q=${encodeURIComponent(q)}&limit=${photoPage}&offset=${photoOffset}${_filterQS()}`;
+      url = _searchUrl(q, photoOffset);
     } else if (src.type === "filter") {
       url = `/api/photos?limit=${photoPage}&offset=${photoOffset}${_filterQS()}`;
     } else if (src.type === "album") {
@@ -2717,6 +2755,7 @@ document.querySelectorAll("nav a").forEach((a) => {
     peopleQ = "";
     $("#q").placeholder = searchPlaceholder();
     $("#memorieswrap").style.display = "none";
+    $("#searchopts").hidden = true;
     if (state.view === "people") {
       hideDateRail(); $("#mapwrap").style.display = "none";
       loadPeople();
@@ -2764,7 +2803,9 @@ function searchPlaceholder() {
 }
 
 async function runSearch() {
+  const prevQ = state.q;
   state.q = $("#q").value.trim();
+  if (state.q !== prevQ) state.searchIgnorePlace = false;
   if (!state.q) {
     if (state.view === "people") return loadPeople("");
     if (state.view === "albums") return loadAlbums("");

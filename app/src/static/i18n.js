@@ -51,6 +51,8 @@
     "Place": "Lieu", "City or country": "Ville ou pays", "Tag": "Étiquette", "Any": "Toutes",
     "From": "Du", "To": "Au", "Favorites only": "Favoris uniquement", "Apply": "Appliquer",
     "Clear": "Effacer", "Clear all": "Tout effacer",
+    "Sort": "Trier", "Best match": "Pertinence", "Newest first": "Plus récentes d'abord",
+    "Oldest first": "Plus anciennes d'abord", "Search everywhere": "Chercher partout",
 
     // Login
     "Sign in to proton-faces": "Connexion à proton-faces", "checking bridge…": "vérification du bridge…",

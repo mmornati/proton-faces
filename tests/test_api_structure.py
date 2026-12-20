@@ -199,7 +199,7 @@ def test_service_worker_never_caches_failed_shell():
     _, sw = _spa_sources()
     # Only a real 200 for the app's own entry point may become the shell.
     assert 'if (resp.ok && resp.type === "basic" && url.pathname === "/")' in sw
-    assert 'const VERSION = "pf-shell-v10"' in sw
+    assert 'const VERSION = "pf-shell-v11"' in sw
 
 
 def test_service_worker_thumb_cache_is_bounded_and_signed_only():
@@ -263,10 +263,10 @@ def test_service_worker_is_network_first_for_static_assets():
 
 
 def test_grid_month_headings_are_escaped_and_skip_ranked_results():
-    """Month headings only make sense for time-ordered lists; search results
-    carry a score and must not get them."""
+    """Month headings only make sense for time-ordered lists: ranked search
+    results carry a score and get none, unless the search is sorted by date."""
     html, _ = _spa_sources()
-    assert 'if (p.score === undefined && p.capture_time)' in html
+    assert 'if ((p.score == null || _searchByDate()) && p.capture_time)' in html
     assert 'const label = esc(_MONTH_FMT.format(d));' in html
     assert 'aria-haspopup="dialog" title="Jump to another month">${label}<svg' in html
     assert 'data-ym="${ym}">${label}</h3>' in html

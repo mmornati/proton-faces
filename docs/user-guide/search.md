@@ -15,11 +15,16 @@ Queries work **in your own language**: "un chien sur la plage", "Hund im Schnee"
 | Query type | Backed by | Notes |
 |---|---|---|
 | `"dog"`, `"cat"`, `"beach"`, `"sunset"` | CLIP text–image similarity | Zero-shot, no per-photo labels needed |
-| `"Lille"`, `"Paris"`, `"Berlin"` | GPS reverse-geocoding | Returns photos with a matching place name |
+| `"Lille"`, `"Paris"`, `"Berlin"` | GPS reverse-geocoding | A city of your library alone lists the photos taken there, newest first |
+| `"maison à Willems"`, `"beach Bray-Dunes"` | GPS + CLIP | The city restricts the search, the rest of the query ranks the photos there |
 | Person name (People tab → open) | HDBSCAN clusters + your labels | Per-person photo grid |
 | Map marker on the Places tab | GPS aggregation | Clustered markers, click to filter |
 
-The query text is matched by CLIP **and** GPS in parallel — results are merged and re-ranked.
+CLIP knows what a house looks like, not which house is yours, so a query that names a city your photos were taken in is split: the city becomes a place filter (shown as a **Place** chip above the results) and CLIP ranks the photos there by the rest of the query. Cities match on whole words, ignoring case, accents and hyphens; a preposition just before the city ("à", "in", "near"…) is dropped. Click the chip's × to search the whole library with the full query instead. An explicit place in **Filters** turns the detection off.
+
+### Sort order
+
+The **Sort** menu above the results switches between **Best match** (CLIP similarity) and **Newest first** / **Oldest first**. The date orders take the 300 best matches and sort them by date, so they show the relevant photos chronologically instead of the whole library.
 
 ### Demo: typing "dog", "beach", "Lille"
 
