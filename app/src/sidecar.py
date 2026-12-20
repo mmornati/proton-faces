@@ -165,30 +165,44 @@ def write_face_sidecar(
 
 _CLIP_META_PATH = "clip_meta.json"
 _CLIP_MAT_PATH = "clip_matrix.npy"
+# Each search model has its own matrix: the API keeps serving the previous
+# model's file while the indexer fills the new one.
+_CLIP_PATHS = {
+    "clip": (_CLIP_META_PATH, _CLIP_MAT_PATH),
+    "siglip2": ("clip_siglip2_meta.json", "clip_siglip2_matrix.npy"),
+}
 
 _clip_mmap: tuple[float, int, list[str], np.ndarray] | None = None
+_clip_mmap_model: str | None = None
 _clip_mmap_lock = threading.Lock()
 
 
-def read_clip_sidecar() -> tuple[list[str], np.ndarray] | None:
-    """Return (uids, X) from mmap'd CLIP matrix, or None if stale/missing."""
-    global _clip_mmap
+def _clip_model(model: str | None) -> str:
+    return model or settings.search_model
+
+
+def read_clip_sidecar(model: str | None = None) -> tuple[list[str], np.ndarray] | None:
+    """Return (uids, X) from the mmap'd matrix of ``model``, or None if stale/missing."""
+    global _clip_mmap, _clip_mmap_model
+    model = _clip_model(model)
     now = time.time()
-    if _clip_mmap is not None:
+    if _clip_mmap is not None and _clip_mmap_model == model:
         ts, n_cached, uids, X = _clip_mmap
         if (now - ts) < 60.0:
             return uids, X
     with _clip_mmap_lock:
         now = time.time()
-        if _clip_mmap is not None:
+        if _clip_mmap is not None and _clip_mmap_model == model:
             ts, n_cached, uids, X = _clip_mmap
             if (now - ts) < 60.0:
                 return uids, X
-        meta = _read_meta(_CLIP_META_PATH)
+        _clip_mmap_model = model
+        meta_name, mat_name = _CLIP_PATHS[model]
+        meta = _read_meta(meta_name)
         if meta is None:
             _clip_mmap = None
             return None
-        mat_path = _sidecar_dir() / _CLIP_MAT_PATH
+        mat_path = _sidecar_dir() / mat_name
         if not mat_path.exists():
             _clip_mmap = None
             return None
@@ -208,20 +222,21 @@ def read_clip_sidecar() -> tuple[list[str], np.ndarray] | None:
             return None
 
 
-def write_clip_sidecar(uids: list[str], X: np.ndarray) -> None:
+def write_clip_sidecar(uids: list[str], X: np.ndarray, model: str | None = None) -> None:
     """Write the CLIP sidecar as a set (see write_face_sidecar): matrix first, meta last."""
     if len(uids) != X.shape[0]:
         raise ValueError("clip sidecar inputs disagree on row count")
+    meta_name, mat_name = _CLIP_PATHS[_clip_model(model)]
     d = _sidecar_dir()
     meta = {
         "count": len(uids),
         "generated_at": time.time(),
         "uids": uids,
     }
-    tmp_mat = _stage_npy(d / _CLIP_MAT_PATH, X)
-    tmp_meta = _stage_bytes(d / _CLIP_META_PATH, json.dumps(meta, ensure_ascii=False).encode("utf-8"))
-    os.replace(tmp_mat, d / _CLIP_MAT_PATH)
-    os.replace(tmp_meta, d / _CLIP_META_PATH)
+    tmp_mat = _stage_npy(d / mat_name, X)
+    tmp_meta = _stage_bytes(d / meta_name, json.dumps(meta, ensure_ascii=False).encode("utf-8"))
+    os.replace(tmp_mat, d / mat_name)
+    os.replace(tmp_meta, d / meta_name)
     _fsync_dir(d)
 
 
@@ -289,7 +304,7 @@ def open_staged_matrix(kind: str, rows: int, dim: int) -> np.memmap:
     holds the whole table as Python rows plus two in-memory copies of the
     matrix (~1 GB peak on an 80k-photo library).
     """
-    name = {"face": _FACE_MAT_PATH, "clip": _CLIP_MAT_PATH}[kind]
+    name = {"face": _FACE_MAT_PATH, "clip": _CLIP_MAT_PATH, "clip_siglip2": _CLIP_PATHS["siglip2"][1]}[kind]
     tmp = (_sidecar_dir() / name).with_suffix(".tmp.npy")
     return np.lib.format.open_memmap(str(tmp), mode="w+", dtype=np.float32, shape=(rows, dim))
 
@@ -315,8 +330,9 @@ def invalidate_face_cache() -> None:
 
 def reset_state() -> None:
     """Clear module-level caches (called from test teardown)."""
-    global _face_mmap, _face_mmap_ts, _clip_mmap, _SIDECAR_DIR
+    global _face_mmap, _face_mmap_ts, _clip_mmap, _clip_mmap_model, _SIDECAR_DIR
     _face_mmap = None
     _face_mmap_ts = 0.0
     _clip_mmap = None
+    _clip_mmap_model = None
     _SIDECAR_DIR = None

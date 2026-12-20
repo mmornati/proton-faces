@@ -96,3 +96,23 @@ def test_demo_and_hardening_flags(monkeypatch):
     assert config.is_demo_mode() is True
     monkeypatch.setenv("DEMO_HARDENING_MODE", "on")
     assert config.demo_hardening_mode() is True
+
+
+class TestSearchModel:
+    def _settings(self, monkeypatch, tmp_path, value):
+        import config as cfg
+        monkeypatch.setenv("DATA_DIR", str(tmp_path))
+        monkeypatch.setenv("MODELS_DIR", str(tmp_path / "models"))
+        monkeypatch.setenv("SEARCH_MODEL", value)
+        return cfg.Settings()
+
+    def test_siglip2_needs_its_files(self, monkeypatch, tmp_path):
+        assert self._settings(monkeypatch, tmp_path, "siglip2").search_model == "clip"
+        d = tmp_path / "models" / "siglip2"
+        d.mkdir(parents=True)
+        for f in ("visual.onnx", "textual.onnx", "tokenizer.json"):
+            (d / f).write_bytes(b"x")
+        assert self._settings(monkeypatch, tmp_path, " SigLIP2 ").search_model == "siglip2"
+
+    def test_unknown_value_falls_back(self, monkeypatch, tmp_path):
+        assert self._settings(monkeypatch, tmp_path, "vit-h").search_model == "clip"

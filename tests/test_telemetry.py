@@ -233,7 +233,7 @@ class TestSearchMetrics:
     def test_text_search_phases_without_the_query(self, client, reader, tmp_db, monkeypatch):
         import numpy as np
 
-        monkeypatch.setattr(api, "embed_text", lambda _q: np.zeros(512, dtype=np.float32))
+        monkeypatch.setattr(api, "embed_text", lambda _q, *_a: np.zeros(512, dtype=np.float32))
         monkeypatch.setattr(api, "_semantic_search", lambda *_a: {"items": []})
         query = "my-private-query"
         response = client.get(f"/api/search?q={query}", headers=_bearer(client))
@@ -245,7 +245,7 @@ class TestSearchMetrics:
         assert not [v for v in _all_attribute_values(reader) if query in v]
 
     def test_failed_embed_not_recorded(self, client, reader, tmp_db, monkeypatch):
-        def fail(_q):
+        def fail(_q, *_a):
             raise RuntimeError("no model")
 
         monkeypatch.setattr(api, "embed_text", fail)

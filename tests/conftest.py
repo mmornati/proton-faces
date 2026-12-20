@@ -109,6 +109,9 @@ def _reset_module_state():
         clip._sess_mtext = None
         clip._mtokenizer = None
         clip._mproj = None
+        clip._sess_svision = None
+        clip._sess_stext = None
+        clip._stokenizer = None
     except ImportError:
         pass
     try:
@@ -123,6 +126,9 @@ def _reset_module_state():
         api_state._people_cache.clear()
         api._stats_cache = None
         api._clip_cache = None
+        api._clip_cache_model = None
+        import api_common
+        api_common._serving_model_cache = None
         api._bridge_health_cache = None
         api._indexer_proxy_cache = None
         api._indexer_proxy_client = None

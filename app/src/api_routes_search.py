@@ -29,9 +29,10 @@ def api_search(q: str, limit: int = 60, offset: int = 0,
     q = (q or "").strip()
     if not q:
         raise HTTPException(400, "q required")
+    model = api._serving_model()
     try:
         with telemetry.search_timer("text", "embed"):
-            vec = api.embed_text(q)
+            vec = api.embed_text(q, model)
     except Exception as exc:
         log.warning("clip text embed failed: %s", exc)
         raise HTTPException(503, "CLIP model unavailable")
@@ -40,7 +41,7 @@ def api_search(q: str, limit: int = 60, offset: int = 0,
         allowed = api.filtered_photo_uids(**api._photo_filters(
             person, place, tag, date_from, date_to, only_favorites, user.id))
     with telemetry.search_timer("text", "match"):
-        return api._semantic_search(vec, limit, user.id, offset, allowed)
+        return api._semantic_search(vec, limit, user.id, offset, allowed, model)
 
 
 _pixel_cap_applied = False

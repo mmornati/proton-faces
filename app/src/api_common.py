@@ -542,36 +542,64 @@ def _topk_indices(scores: np.ndarray, k: int) -> np.ndarray:
     return idx[np.argsort(-scores[idx])]
 
 
-def _get_clip_matrix() -> tuple[list[str], np.ndarray]:
+def _get_clip_matrix(model: str = "clip") -> tuple[list[str], np.ndarray]:
     now = time.time()
-    if api._clip_cache is not None:
+    if api._clip_cache is not None and api._clip_cache_model == model:
         ts, _, uids, X = api._clip_cache
         if (now - ts) < api._CLIP_CACHE_TTL:
             return uids, X
     with api._clip_cache_lock:
         now = time.time()
+        if api._clip_cache is not None and api._clip_cache_model != model:
+            api._clip_cache = None
         if api._clip_cache is not None:
             ts, _, uids, X = api._clip_cache
             if (now - ts) < api._CLIP_CACHE_TTL:
                 return uids, X
-        n_now = api.clip_count()
+        n_now = api.clip_count(model)
         if api._clip_cache is not None:
             ts, n_cached, uids, X = api._clip_cache
             if n_cached == n_now:
                 api._clip_cache = (now, n_cached, uids, X)
                 return uids, X
-        sidecar = api.read_clip_sidecar()
+        api._clip_cache_model = model
+        sidecar = api.read_clip_sidecar(model)
         if sidecar is not None:
             uids, X = sidecar
             api._clip_cache = (now, len(uids), uids, X)
             return uids, X
-        rows = all_clips()
+        rows = all_clips(model)
         if not rows:
             return [], np.empty((0, 512), dtype=np.float32)
         uids = [r["photo_uid"] for r in rows]
         X = np.stack([np.frombuffer(r["embedding"], dtype=np.float32) for r in rows])
         api._clip_cache = (now, n_now, uids, X)
         return uids, X
+
+
+# Search moves to a newly configured model once it has vectors for this share
+# of the photos the previous model covers; until then the previous model serves.
+SEARCH_MODEL_SWITCH_SHARE = 0.98
+_SERVING_MODEL_TTL = 60.0
+_serving_model_cache: tuple[float, str, int, int] | None = None
+
+
+def _search_index_state() -> tuple[str, int, int]:
+    """(model serving text search, vectors of the configured model, vectors of the previous one)."""
+    global _serving_model_cache
+    target = settings.search_model
+    now = time.time()
+    if _serving_model_cache is not None and now - _serving_model_cache[0] < _SERVING_MODEL_TTL:
+        return _serving_model_cache[1:]
+    n_target = api.clip_count(target)
+    n_old = n_target if target == "clip" else api.clip_count("clip")
+    serving = target if (target == "clip" or n_old == 0 or n_target >= SEARCH_MODEL_SWITCH_SHARE * n_old) else "clip"
+    _serving_model_cache = (now, serving, n_target, n_old)
+    return serving, n_target, n_old
+
+
+def _serving_model() -> str:
+    return _search_index_state()[0]
 
 
 def _row_flag(row, name: str):
@@ -638,11 +666,11 @@ def _photo_filters(person, place, tag, date_from, date_to, only_favorites, user_
 
 
 def _semantic_search(vec: np.ndarray, limit: int, user_id: int, offset: int = 0,
-                     allowed: set | None = None) -> dict:
+                     allowed: set | None = None, model: str = "clip") -> dict:
     """CLIP text search; `allowed` restricts the ranking to those uids (filters)."""
     limit = _clamp_search_limit(limit)
     offset = _clamp_offset(offset)
-    uids, X = _get_clip_matrix()
+    uids, X = _get_clip_matrix(model)
     if X.size == 0:
         return {"results": [], "total": 0}
     scores = X @ vec

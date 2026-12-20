@@ -72,8 +72,16 @@ def api_status(request: Request) -> dict:
         db_bytes = disk["db_bytes"]
     else:
         db_bytes = api.settings.db_path.stat().st_size if api.settings.db_path.exists() else 0
+    try:
+        serving, n_target, n_previous = api._search_index_state()
+    except Exception:
+        serving, n_target, n_previous = None, None, None
     out.update({
         "stats": s,
+        "search_index": {
+            "model": api.settings.search_model, "serving": serving,
+            "vectors": n_target, "previous_model_vectors": n_previous,
+        },
         "indexer": rt,
         "disk": {
             "thumb_dir_bytes": thumbs_bytes,

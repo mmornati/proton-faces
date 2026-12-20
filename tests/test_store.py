@@ -2016,3 +2016,35 @@ class TestSqliteMmap:
         store._close_local_conns()
         with store.get_conn() as conn:
             assert conn.execute("PRAGMA mmap_size").fetchone()[0] == 64 * 1024 * 1024
+
+
+class TestClipTablesPerModel:
+    def _photo(self, uid):
+        store.upsert_photos([{"uid": uid, "name": uid, "media_type": "image/jpeg", "capture_time": 1}])
+        store.set_photo_done(uid, f"{uid}.webp", None, None)
+
+    def test_each_model_has_its_own_vectors(self, tmp_db, monkeypatch):
+        self._photo("a")
+        self._photo("b")
+        store.insert_clip("a", np.ones(512, np.float32).tobytes())
+        store.insert_clip("a", np.ones(768, np.float32).tobytes(), model="siglip2")
+        assert store.clip_count() == 1 and store.clip_count("siglip2") == 1
+        assert {r["uid"] for r in store.photos_missing_clip(model="siglip2")} == {"b"}
+        monkeypatch.setattr(config.settings, "search_model", "siglip2")
+        store.insert_clip("b", np.ones(768, np.float32).tobytes())
+        assert store.clip_count() == 2 and store.clip_count("clip") == 1
+        assert store.clip_exists("b") and not store.clip_exists("b", model="clip")
+        assert len(store.all_clips()[0]["embedding"]) == 768 * 4
+        assert store.stats()["clips"] == 2
+
+    def test_purge_drops_every_model(self, tmp_db):
+        self._photo("a")
+        store.insert_clip("a", np.ones(512, np.float32).tobytes())
+        store.insert_clip("a", np.ones(768, np.float32).tobytes(), model="siglip2")
+        store.purge_deleted_photo_media(["a"])
+        assert store.clip_count("clip") == 0 and store.clip_count("siglip2") == 0
+
+    def test_missing_table_counts_as_empty(self, tmp_db):
+        with store.get_conn() as c:
+            c.execute("DROP TABLE clips_siglip2")
+        assert store.clip_count("siglip2") == 0 and store.all_clips("siglip2") == []

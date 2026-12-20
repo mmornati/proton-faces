@@ -142,6 +142,11 @@ CREATE TABLE IF NOT EXISTS clips (
     embedding BLOB               -- raw float32 (512,) CLIP embedding
 );
 
+CREATE TABLE IF NOT EXISTS clips_siglip2 (
+    photo_uid TEXT PRIMARY KEY REFERENCES photos(uid) ON DELETE CASCADE,
+    embedding BLOB               -- raw float32 (768,) SigLIP 2 embedding
+);
+
 CREATE TABLE IF NOT EXISTS albums (
     uid          TEXT PRIMARY KEY,
     name         TEXT,
@@ -1112,7 +1117,8 @@ def deleted_photos_to_purge(grace_sec: int) -> list[sqlite3.Row]:
             "AND (was_deleted_at IS NULL OR was_deleted_at <= ?) "
             "AND (thumb_path IS NOT NULL "
             "     OR EXISTS (SELECT 1 FROM faces f WHERE f.photo_uid = photos.uid) "
-            "     OR EXISTS (SELECT 1 FROM clips c WHERE c.photo_uid = photos.uid))",
+            "     OR EXISTS (SELECT 1 FROM clips c WHERE c.photo_uid = photos.uid) "
+            "     OR EXISTS (SELECT 1 FROM clips_siglip2 c WHERE c.photo_uid = photos.uid))",
             (cutoff,),
         ).fetchall()
 
@@ -1138,7 +1144,8 @@ def purge_deleted_photo_media(uids: list[str]) -> set[int]:
             ):
                 touched.add(int(r["person_id"]))
             conn.execute(f"DELETE FROM faces WHERE photo_uid IN ({placeholders})", chunk)
-            conn.execute(f"DELETE FROM clips WHERE photo_uid IN ({placeholders})", chunk)
+            for table in CLIP_TABLES.values():
+                conn.execute(f"DELETE FROM {table} WHERE photo_uid IN ({placeholders})", chunk)
             _mark_dirty_for_photos(conn, list(chunk))
             conn.execute(f"UPDATE photos SET thumb_path=NULL WHERE uid IN ({placeholders})", chunk)
         for pid in touched:
@@ -1214,7 +1221,7 @@ def stats() -> dict:
             "SELECT COUNT(*) FROM photos WHERE status='deleted'"
         ).fetchone()[0]
         faces = conn.execute("SELECT COUNT(*) FROM faces").fetchone()[0]
-        clips = conn.execute("SELECT COUNT(*) FROM clips").fetchone()[0]
+        clips = clip_count()
         people = conn.execute("SELECT COUNT(*) FROM people").fetchone()[0]
         by_status = {
             r["status"]: r["n"]
@@ -1394,29 +1401,30 @@ def face_counts_for_photos(uids: list[str]) -> dict[str, int]:
     return out
 
 
-def photos_missing_clip(limit: int = 64, exclude: set[str] | None = None) -> list[sqlite3.Row]:
-    """Done photos with a thumbnail but no CLIP embedding (e.g. video posters).
+def photos_missing_clip(limit: int = 64, exclude: set[str] | None = None,
+                        model: str | None = None) -> list[sqlite3.Row]:
+    """Done photos with a thumbnail but no embedding for the search model.
 
-    Videos take the full-res path, which writes a poster and marks the row
-    done without running the CLIP worker, so they never reached text search.
+    Video posters (the full-res path marks them done without running the
+    CLIP worker), and every photo right after switching SEARCH_MODEL.
     """
     exclude = exclude or set()
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT uid, thumb_path FROM photos p WHERE status='done' "
             "AND thumb_path IS NOT NULL AND thumb_path != '' "
-            "AND NOT EXISTS (SELECT 1 FROM clips c WHERE c.photo_uid = p.uid) "
+            f"AND NOT EXISTS (SELECT 1 FROM {_clip_table(model)} c WHERE c.photo_uid = p.uid) "
             "ORDER BY capture_time DESC LIMIT ?",
             (limit + len(exclude),),
         ).fetchall()
     return [r for r in rows if r["uid"] not in exclude][:limit]
 
 
-def clip_exists(photo_uid: str, conn: sqlite3.Connection | None = None) -> bool:
-    """Whether a photo already has a CLIP embedding (to skip recomputing it)."""
+def clip_exists(photo_uid: str, conn: sqlite3.Connection | None = None, model: str | None = None) -> bool:
+    """Whether a photo already has an embedding for the search model (to skip recomputing it)."""
     with _with_conn(conn) as c:
         row = c.execute(
-            "SELECT 1 FROM clips WHERE photo_uid=? LIMIT 1", (photo_uid,)
+            f"SELECT 1 FROM {_clip_table(model)} WHERE photo_uid=? LIMIT 1", (photo_uid,)
         ).fetchone()
         return row is not None
 
@@ -2429,24 +2437,40 @@ def faces_for_person(person_id: int, limit: int = 500) -> list[sqlite3.Row]:
 
 
 # --- clips ----------------------------------------------------------------
+# One table per search model, so switching SEARCH_MODEL re-embeds the library
+# in the background while search keeps using the previous model's vectors.
 
-def insert_clip(photo_uid: str, embedding: bytes, conn: sqlite3.Connection | None = None) -> None:
+CLIP_TABLES = {"clip": "clips", "siglip2": "clips_siglip2"}
+
+
+def _clip_table(model: str | None = None) -> str:
+    return CLIP_TABLES[model or settings.search_model]
+
+
+def insert_clip(photo_uid: str, embedding: bytes, conn: sqlite3.Connection | None = None,
+                model: str | None = None) -> None:
     with _with_conn(conn) as c:
         c.execute(
-            "INSERT INTO clips (photo_uid, embedding) VALUES (?,?) "
+            f"INSERT INTO {_clip_table(model)} (photo_uid, embedding) VALUES (?,?) "
             "ON CONFLICT(photo_uid) DO UPDATE SET embedding=excluded.embedding",
             (photo_uid, sqlite3.Binary(embedding)),
         )
 
 
-def all_clips() -> list[sqlite3.Row]:
+def all_clips(model: str | None = None) -> list[sqlite3.Row]:
     with get_conn() as conn:
-        return conn.execute("SELECT photo_uid, embedding FROM clips").fetchall()
+        try:
+            return conn.execute(f"SELECT photo_uid, embedding FROM {_clip_table(model)}").fetchall()
+        except sqlite3.OperationalError:  # table not created yet: the indexer migrates, not the API
+            return []
 
 
-def clip_count() -> int:
+def clip_count(model: str | None = None) -> int:
     with get_conn() as conn:
-        return conn.execute("SELECT COUNT(*) FROM clips").fetchone()[0]
+        try:
+            return conn.execute(f"SELECT COUNT(*) FROM {_clip_table(model)}").fetchone()[0]
+        except sqlite3.OperationalError:
+            return 0
 
 
 # --- search helpers -------------------------------------------------------

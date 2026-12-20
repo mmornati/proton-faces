@@ -6,6 +6,10 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 
 ## Unreleased
 
+### Added
+
+- `SEARCH_MODEL=siglip2` runs text search on Google's SigLIP 2 ViT-B/16, which is natively multilingual and about twice as precise as CLIP on French queries. The indexer re-embeds the library in the background, and search switches over once the new vectors are complete.
+
 ## 1.6.0 — 2026-12-20
 
 Highlights: search and interface in French, combined filters, multi-select, undo a merge / split a person, a date scrubber on the timeline, an admin area usable on phones, and a strict script CSP.

@@ -179,7 +179,7 @@ class TestWarmModels:
     def test_disabled_when_warm_models_off(self, monkeypatch):
         monkeypatch.setattr(api.settings, "warm_models", False)
         called = []
-        monkeypatch.setattr(api.clip, "warm_up_text", lambda: called.append("clip"))
+        monkeypatch.setattr(api.clip, "warm_up_text", lambda *_a: called.append("clip"))
         monkeypatch.setattr(api.faces, "warm_up", lambda: called.append("faces"))
         api.warm_models()
         assert called == []
@@ -187,7 +187,7 @@ class TestWarmModels:
     def test_calls_both_when_enabled(self, monkeypatch):
         monkeypatch.setattr(api.settings, "warm_models", True)
         called = []
-        monkeypatch.setattr(api.clip, "warm_up_text", lambda: called.append("clip"))
+        monkeypatch.setattr(api.clip, "warm_up_text", lambda *_a: called.append("clip"))
         monkeypatch.setattr(api.faces, "warm_up", lambda: called.append("faces"))
         api.warm_models()
         assert called == ["clip", "faces"]
@@ -195,7 +195,7 @@ class TestWarmModels:
     def test_failure_is_swallowed(self, monkeypatch):
         monkeypatch.setattr(api.settings, "warm_models", True)
 
-        def _boom():
+        def _boom(*_a):
             raise RuntimeError("no model")
 
         monkeypatch.setattr(api.clip, "warm_up_text", _boom)
@@ -1152,7 +1152,7 @@ class TestPhotos:
         a, b = self._seed_filter_library()
         for uid in ("both", "anna", "bruno", "arch"):
             store.insert_clip(uid, _emb(5).tobytes())
-        monkeypatch.setattr(api, "embed_text", lambda text: _emb(5))
+        monkeypatch.setattr(api, "embed_text", lambda text, *_a: _emb(5))
         headers = _bearer(client)
         r = client.get("/api/search", params=[("q", "x"), ("person", b)], headers=headers)
         assert {p["uid"] for p in r.json()["results"]} == {"both", "bruno"}
@@ -2294,7 +2294,7 @@ class TestSearch:
         _seed_user(password_hash=password_hash)
         _seed_done_photo("p1")
         store.insert_clip("p1", _emb(5).tobytes())
-        monkeypatch.setattr(api, "embed_text", lambda text: _emb(5))
+        monkeypatch.setattr(api, "embed_text", lambda text, *_a: _emb(5))
         headers = _bearer(client)
         r = client.get("/api/search", params={"q": "beach"}, headers=headers)
         assert r.status_code == 200
@@ -2309,7 +2309,7 @@ class TestSearch:
         _seed_done_photo("hid", hidden=1)
         for uid in ("keep", "arch", "hid"):
             store.insert_clip(uid, _emb(5).tobytes())
-        monkeypatch.setattr(api, "embed_text", lambda text: _emb(5))
+        monkeypatch.setattr(api, "embed_text", lambda text, *_a: _emb(5))
         headers = _bearer(client)
         r = client.get("/api/search", params={"q": "beach"}, headers=headers)
         assert [p["uid"] for p in r.json()["results"]] == ["keep"]
@@ -2319,7 +2319,7 @@ class TestSearch:
         for i in range(7):
             _seed_done_photo(f"p{i}", archived=1 if i == 2 else 0)
             store.insert_clip(f"p{i}", _emb(i).tobytes())
-        monkeypatch.setattr(api, "embed_text", lambda text: _emb(5))
+        monkeypatch.setattr(api, "embed_text", lambda text, *_a: _emb(5))
         headers = _bearer(client)
         pages = [
             [p["uid"] for p in client.get("/api/search", params={"q": "x", "limit": 2, "offset": off},
@@ -2338,13 +2338,13 @@ class TestSearch:
 
     def test_search_clip_failure(self, client, monkeypatch, password_hash):
         _seed_user(password_hash=password_hash)
-        monkeypatch.setattr(api, "embed_text", lambda text: (_ for _ in ()).throw(RuntimeError("boom")))
+        monkeypatch.setattr(api, "embed_text", lambda text, *_a: (_ for _ in ()).throw(RuntimeError("boom")))
         headers = _bearer(client)
         assert client.get("/api/search", params={"q": "beach"}, headers=headers).status_code == 503
 
     def test_search_empty_matrix(self, client, monkeypatch, password_hash):
         _seed_user(password_hash=password_hash)
-        monkeypatch.setattr(api, "embed_text", lambda text: _emb(5))
+        monkeypatch.setattr(api, "embed_text", lambda text, *_a: _emb(5))
         headers = _bearer(client)
         r = client.get("/api/search", params={"q": "beach"}, headers=headers)
         assert r.json() == {"results": [], "total": 0}
@@ -2354,7 +2354,7 @@ class TestSearch:
         for i in range(3):
             _seed_done_photo(f"p{i}")
             store.insert_clip(f"p{i}", _emb(i).tobytes())
-        monkeypatch.setattr(api, "embed_text", lambda text: _emb(5))
+        monkeypatch.setattr(api, "embed_text", lambda text, *_a: _emb(5))
         headers = _bearer(client)
         r = client.get("/api/search", params={"q": "beach", "limit": 10**6}, headers=headers)
         assert r.status_code == 200
@@ -3019,12 +3019,13 @@ class TestTTLCacheSingleFlight:
 
     def test_clip_matrix_single_flight(self, monkeypatch):
         api._clip_cache = (time.time() - 1000, 1, ["p1"], np.zeros((1, 512), dtype=np.float32))
+        api._clip_cache_model = "clip"
         sidecar_calls = 0
 
-        def fake_clip_count() -> int:
+        def fake_clip_count(*_a) -> int:
             return 2
 
-        def fake_sidecar():
+        def fake_sidecar(*_a):
             nonlocal sidecar_calls
             sidecar_calls += 1
             time.sleep(0.05)
@@ -3038,9 +3039,10 @@ class TestTTLCacheSingleFlight:
     def test_clip_matrix_warm_hit_skips_count(self, monkeypatch):
         # A fresh cache hit must not open a clip_count() connection at all.
         api._clip_cache = (time.time(), 1, ["p1"], np.zeros((1, 512), dtype=np.float32))
+        api._clip_cache_model = "clip"
         count_calls = 0
 
-        def fake_clip_count() -> int:
+        def fake_clip_count(*_a) -> int:
             nonlocal count_calls
             count_calls += 1
             return 1
@@ -3630,3 +3632,48 @@ class TestMemoriesDates:
         r = client.get("/api/memories", params={"month": 99, "day": 0}, headers=_bearer(client))
         assert r.status_code == 200
         assert 1 <= r.json()["month"] <= 12 and 1 <= r.json()["day"] <= 31
+
+
+class TestSearchModelSwitch:
+    def _seed(self, monkeypatch, password_hash, siglip_uids):
+        _seed_user(password_hash=password_hash)
+        for uid in ("a", "b"):
+            _seed_done_photo(uid)
+            store.insert_clip(uid, _emb(5 if uid == "a" else 6).tobytes(), model="clip")
+        for uid in siglip_uids:
+            v = np.zeros(768, dtype=np.float32)
+            v[700 if uid == "b" else 1] = 1.0
+            store.insert_clip(uid, v.tobytes(), model="siglip2")
+        monkeypatch.setattr(api.settings, "search_model", "siglip2")
+        calls = []
+
+        def embed(text, model="clip"):
+            calls.append(model)
+            if model == "siglip2":
+                v = np.zeros(768, dtype=np.float32)
+                v[700] = 1.0
+                return v
+            return _emb(5)
+
+        monkeypatch.setattr(api, "embed_text", embed)
+        return calls
+
+    def test_previous_model_serves_until_the_new_one_is_complete(self, client, monkeypatch, password_hash):
+        calls = self._seed(monkeypatch, password_hash, ["a"])
+        headers = _bearer(client)
+        r = client.get("/api/search", params={"q": "x"}, headers=headers)
+        assert calls == ["clip"]
+        assert r.json()["results"][0]["uid"] == "a"
+        idx = client.get("/api/status", headers=headers).json()["search_index"]
+        assert idx == {"model": "siglip2", "serving": "clip", "vectors": 1, "previous_model_vectors": 2}
+
+    def test_new_model_serves_once_complete(self, client, monkeypatch, password_hash):
+        calls = self._seed(monkeypatch, password_hash, ["a", "b"])
+        r = client.get("/api/search", params={"q": "x"}, headers=_bearer(client))
+        assert calls == ["siglip2"]
+        assert r.json()["results"][0]["uid"] == "b"
+
+    def test_default_model_is_clip(self, client, monkeypatch, password_hash):
+        _seed_user(password_hash=password_hash)
+        idx = client.get("/api/status", headers=_bearer(client)).json()["search_index"]
+        assert idx["model"] == "clip" and idx["serving"] == "clip"

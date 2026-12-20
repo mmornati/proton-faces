@@ -10,6 +10,19 @@ Type anything into the search bar at the top of the page and press <kbd>Enter</k
 
 Queries work **in your own language**: "un chien sur la plage", "Hund im Schnee" or "torta di compleanno" find the same photos as their English equivalents. The image ships a multilingual text encoder (`clip-ViT-B-32-multilingual-v1`, 50+ languages) trained to land in the same vector space as CLIP, so photos indexed before the upgrade need no re-indexing. Set `SEARCH_MULTILINGUAL=0` to go back to the English-only CLIP text encoder.
 
+### Choosing the model
+
+`SEARCH_MODEL=siglip2` (on both the indexer and the app) swaps CLIP for Google's SigLIP 2 ViT-B/16, which is natively multilingual and much more precise. On a French benchmark (Crossmodal-3600: 3,600 photos from around the world, captioned in French) it found the right photo first for 68 % of the captions, against 31 % with CLIP + the multilingual encoder. For one-word queries, 15 of its top 20 results were right on average, against 10 with CLIP.
+
+| | `clip` (default) | `siglip2` |
+|---|---|---|
+| Image encoding (1 CPU thread) | ~0.13 s / photo | ~0.42 s / photo |
+| Query encoding | ~10 ms | ~0.1 s |
+| RAM per app worker (text encoder) | ~0.2 GB | ~0.6 GB |
+| Vectors | 512-d | 768-d |
+
+Switching does not stop search. The indexer's `clip-backfill` thread re-embeds every thumbnail with the new model (about one night for 80k photos on an Intel N100), and search keeps using the previous model's vectors until the new ones cover 98 % of the photos. Progress is in `/api/status` under `search_index`. New photos are embedded once, on arrival, as before. The old vectors stay in the database, so switching back takes effect immediately.
+
 ### What works
 
 | Query type | Backed by | Notes |
@@ -52,7 +65,7 @@ The uploaded photo is **never stored** and **never sent to Proton**. It is decod
 | | Free-text | Face search by example |
 |---|---|---|
 | Query | Text | Image (must contain a face) |
-| Embedding model | CLIP ViT-B/32 (text encoder) | ArcFace (R50, 512-d) |
+| Embedding model | CLIP ViT-B/32 or SigLIP 2 (`SEARCH_MODEL`) | ArcFace (R50, 512-d) |
 | Returns | Top-k similar photos | Top-k similar faces → photos containing them |
 | Latency | ~5–20 ms | ~50–200 ms (face detection per request) |
 
