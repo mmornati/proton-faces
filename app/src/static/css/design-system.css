@@ -406,6 +406,16 @@ main { padding: 18px 24px 64px; min-width: 0; }
 #adminmodalbody code { font-family: var(--mono); font-size: 11.5px; color: var(--accent-strong); }
 #adminmodalbody input[type="checkbox"] { accent-color: var(--accent); }
 .userform { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 12px; }
+#adminmodalbody td.v { word-break: normal; overflow-wrap: anywhere; }
+#adminmodalbody .pill, #adminmodalbody button { white-space: nowrap; overflow-wrap: normal; }
+#adminmodalbody .adminactions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+#adminmodalbody .adminactions button, #adminmodalbody .admin-actions button { margin: 0; }
+#adminmodalbody .adminactions .hint { color: var(--muted); font-size: 12px; flex-basis: 100%; }
+#adminmodalbody .userform label { display: flex; flex-direction: column; gap: 4px; min-width: 0; color: var(--muted); font-size: 12px; }
+#adminmodalbody .userform input, #adminmodalbody .userform select { width: 100%; min-width: 0; box-sizing: border-box; }
+#adminmodalbody .userform button { margin: 0; }
+#adminmodalbody td.u-actions { white-space: nowrap; }
+#adminmodalbody td.u-actions button { margin: 0 2px; }
 .logs { font-family: var(--mono); font-size: 11px; color: var(--muted); max-height: 260px; overflow-y: auto; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px; }
 
 /* ===== Status modal ===== */
@@ -442,6 +452,55 @@ main { padding: 18px 24px 64px; min-width: 0; }
 /* ===== Empty state ===== */
 .empty { text-align: center; color: var(--muted); padding: 48px 20px; font-size: 13.5px; }
 .empty b { color: var(--text); font-weight: 650; }
+
+/* ===== Admin on phones: full-screen sheet, tables become cards ===== */
+@media (max-width: 640px) {
+  #adminmodal { align-items: stretch; }
+  #adminmodalbox { width: 100%; max-height: none; height: 100dvh; border: 0; border-radius: 0; box-shadow: none; }
+  #adminmodalhead { padding: calc(10px + env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) 10px max(14px, env(safe-area-inset-left)); }
+  #adminmodalhead .hint { display: none; }
+  #adminmodalhead .title { font-size: 17px; }
+  #adminmodalhead button { min-height: 40px; padding: 8px 14px; font-size: 14px; }
+  #adminmodalbody { flex: 1; min-height: 0; overscroll-behavior: contain; font-size: 14px; padding: 12px max(14px, env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left)); }
+  #adminmodalbody h4 { margin: 22px 0 8px; font-size: 15px; }
+  #adminmodalbody button.small, #adminmodalbody .admin-actions button { min-height: 40px; padding: 8px 12px; font-size: 14px; }
+  #adminmodalbody input[type=number], #adminmodalbody input[type=text], #adminmodalbody input[type=password], #adminmodalbody select { font-size: 16px; min-height: 42px; padding: 8px 10px; }
+  #adminmodalbody input[type="checkbox"] { width: 20px; height: 20px; }
+  #adminmodalbody .chkrow label { display: flex; align-items: center; gap: 8px; min-height: 40px; }
+  #adminmodalbody .userform { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  #adminmodalbody .userform label { font-size: 13px; }
+  #adminmodalbody .userform button, #adminmodalbody .userform .hint { grid-column: 1 / -1; }
+  #adminmodalbody td.k { white-space: normal; width: 40%; }
+
+  /* Server checks: name + status on one line, detail underneath. */
+  #adminmodalbody table.admin-checks tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+  #adminmodalbody table.admin-checks td { display: block; border: 0; padding: 0; width: auto; }
+  #adminmodalbody table.admin-checks td.k { color: var(--text); font-weight: 600; }
+  #adminmodalbody table.admin-checks td:nth-child(3) { grid-column: 1 / -1; color: var(--muted); font-size: 13px; margin-top: 3px; }
+
+  /* Backups and users: one card per row. */
+  #adminmodalbody table.admin-backups, #adminmodalbody table.admin-users,
+  #adminmodalbody table.admin-backups tbody, #adminmodalbody table.admin-users tbody { display: block; }
+  #adminmodalbody table.admin-users thead { display: none; }
+  #adminmodalbody table.admin-backups tr, #adminmodalbody table.admin-users tr { display: grid; gap: 4px 10px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+  #adminmodalbody table.admin-backups td, #adminmodalbody table.admin-users td { display: block; border: 0; padding: 0; }
+  #adminmodalbody table.admin-backups td.empty, #adminmodalbody table.admin-users td.empty { padding: 20px 0; }
+  #adminmodalbody table.admin-backups tr { grid-template-columns: minmax(0, 1fr) auto; }
+  #adminmodalbody table.admin-backups td.bk-name { grid-column: 1 / -1; font-family: var(--mono); font-size: 12.5px; }
+  #adminmodalbody table.admin-backups td.bk-size, #adminmodalbody table.admin-backups td.bk-date { color: var(--muted); font-size: 13px; }
+  #adminmodalbody table.admin-backups td.bk-act { grid-column: 2; grid-row: 2 / span 2; align-self: center; }
+  #adminmodalbody table.admin-users tr.admin-user-row { grid-template-columns: minmax(0, 1fr) auto; }
+  #adminmodalbody table.admin-users td.u-name { font-weight: 650; }
+  #adminmodalbody table.admin-users td.u-display { grid-column: 1; color: var(--muted); font-size: 13px; }
+  #adminmodalbody table.admin-users td.u-role { grid-column: 2; grid-row: 1; justify-self: end; }
+  #adminmodalbody table.admin-users td.u-2fa, #adminmodalbody table.admin-users td.u-created { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+  #adminmodalbody table.admin-users td[data-label]::before { content: attr(data-label); min-width: 64px; font-family: var(--mono); font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--faint); }
+  #adminmodalbody table.admin-users td.u-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; white-space: normal; }
+  #adminmodalbody table.admin-users td.u-actions button { margin: 0; flex: 1 1 0; }
+  #adminmodalbody table.admin-users tr.admin-edit-row { display: block; padding: 12px; margin: 4px 0 8px; background: var(--panel2); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+  #adminmodalbody table.admin-users tr.admin-edit-row td { padding: 0; }
+  #adminmodalbody table.admin-users tr.admin-edit-row .userform { border-top: 0; margin-top: 0; padding-top: 0; margin-bottom: 0; }
+}
 
 /* ===== Responsive: mobile shell ===== */
 @media (max-width: 940px) {

@@ -2943,9 +2943,9 @@ function renderAdminChecksSection() {
     <h4>Server checks</h4>
     <div class="adminactions">
       <button id="admin-run-checks" class="small">${running ? "Running…" : "Run checks now"}</button>
-      <span class="hint">${items ? `last run ${fmtRelative((Date.now() - items.ts) / 1000)} ago` : ""}</span>
+      <span class="hint">${items ? `last run ${fmtRelative(items.ts)}` : ""}</span>
     </div>
-    ${items ? `<table>${rows}${bridgeBlock}</table>` : `<div class="empty">Click "Run checks now" to evaluate.</div>`}`;
+    ${items ? `<table class="admin-checks">${rows}${bridgeBlock}</table>` : `<div class="empty">Click "Run checks now" to evaluate.</div>`}`;
 }
 
 function renderAdminBackupSection() {
@@ -2958,10 +2958,10 @@ function renderAdminBackupSection() {
   } else {
     for (const b of adminBackups) {
       rows += `<tr>
-        <td class="v">${esc(b.name)}</td>
-        <td class="v">${esc(fmtBytes(b.size_bytes))}</td>
-        <td class="v">${esc(fmtAbs(b.ts))}</td>
-        <td class="v"><button class="small admin-del-backup" data-name="${esc(b.name)}">Delete</button></td>
+        <td class="v bk-name">${esc(b.name)}</td>
+        <td class="v bk-size">${esc(fmtBytes(b.size_bytes))}</td>
+        <td class="v bk-date">${esc(fmtAbs(b.ts))}</td>
+        <td class="v bk-act"><button class="small admin-del-backup" data-name="${esc(b.name)}">Delete</button></td>
       </tr>`;
     }
   }
@@ -2972,7 +2972,7 @@ function renderAdminBackupSection() {
       <button id="admin-prune-backups" class="small secondary" ${backupsDisabled ? "disabled title='Backups disabled in demo mode'" : ""}>Prune to keep ${(adminSchedule || {}).keep}</button>
       <span class="hint">Backups are SQLite VACUUM snapshots in the data dir.</span>
     </div>
-    <table>${rows}</table>`;
+    <table class="admin-backups">${rows}</table>`;
 }
 
 function renderAdminScheduleSection() {
@@ -3025,13 +3025,13 @@ function renderAdminUsersSection() {
       ? `<span class="pill ok">on</span> <button class="small admin-2fa-disable-user" data-id="${u.id}" data-name="${esc(u.username)}">Disable</button>`
       : `<span class="pill">off</span>`;
     const editing = adminEditId === u.id;
-    rows += `<tr>
-      <td class="v">${esc(u.username)}</td>
-      <td class="v">${esc(u.display_name || "")}</td>
-      <td class="v">${pillFor(u.role, ["read", "write", "admin"])}</td>
-      <td class="v">${tfa}</td>
-      <td class="v">${esc(fmtRelative(Date.now() / 1000 - u.created_at))}</td>
-      <td class="v">
+    rows += `<tr class="admin-user-row">
+      <td class="v u-name">${esc(u.username)}</td>
+      <td class="v u-display">${esc(u.display_name || "")}</td>
+      <td class="v u-role">${pillFor(u.role, ["read", "write", "admin"])}</td>
+      <td class="v u-2fa" data-label="2FA">${tfa}</td>
+      <td class="v u-created" data-label="Created">${esc(fmtRelative(u.created_at))}</td>
+      <td class="v u-actions">
         <button class="small admin-edit-user" data-id="${u.id}">${editing ? "Cancel" : "Edit"}</button>
         <button class="small admin-logout-user" data-id="${u.id}">Revoke</button>
         <button class="small secondary admin-del-user" data-id="${u.id}">Delete</button>
@@ -3069,7 +3069,7 @@ function renderAdminUsersSection() {
       </select>
       <button class="small" id="admin-create-user" ${usersDisabled ? "disabled title='User management disabled in demo mode'" : ""}>Create</button>
     </div>
-    <table>
+    <table class="admin-users">
       <thead>
         <tr>
           <th>Username</th>
