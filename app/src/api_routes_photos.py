@@ -20,6 +20,8 @@ from store import (
     done_photos,
     favorite_photo,
     get_photo,
+    get_photos_batch,
+    get_tags,
     map_markers,
     photos_by_tag,
     place_stats,
@@ -135,6 +137,50 @@ def api_patch_photo(uid: str, body: dict = Body(...),
         api._invalidate_photo_dups_cache()
     row = get_photo(uid)
     return api._single_user_photo(user.id, row)
+
+
+BULK_MAX_UIDS = 500
+
+
+@router.post("/api/photos/bulk")
+def api_bulk_photos(body: dict = Body(...),
+                     user: CurrentUser = Depends(require_role("write"))):
+    """Apply the same change to many photos at once (grid multi-select).
+
+    Body: ``{"uids": [...], "favorited"?: bool, "archived"?: bool,
+    "add_tags"?: [str], "remove_tags"?: [str]}``. Unknown uids are skipped
+    and counted in ``missing``.
+    """
+    uids = body.get("uids")
+    if not isinstance(uids, list) or not uids or not all(isinstance(u, str) for u in uids):
+        raise HTTPException(400, "uids must be a non-empty list of strings")
+    if len(uids) > BULK_MAX_UIDS:
+        raise HTTPException(400, f"at most {BULK_MAX_UIDS} uids per request")
+    add_tags = body.get("add_tags") or []
+    remove_tags = body.get("remove_tags") or []
+    if not isinstance(add_tags, list) or not isinstance(remove_tags, list):
+        raise HTTPException(400, "add_tags / remove_tags must be lists of strings")
+    if not any(k in body for k in ("favorited", "archived")) and not add_tags and not remove_tags:
+        raise HTTPException(400, "nothing to change")
+    remove = {t.strip().lower() for t in remove_tags if isinstance(t, str)}
+    uids = list(dict.fromkeys(uids))
+    present = get_photos_batch(uids)
+    updated = 0
+    for uid in uids:
+        if uid not in present:
+            continue
+        if "favorited" in body:
+            if bool(body["favorited"]):
+                favorite_photo(user.id, uid)
+            else:
+                unfavorite_photo(user.id, uid)
+        if "archived" in body:
+            set_archived(uid, bool(body["archived"]))
+        if add_tags or remove:
+            tags = [t for t in get_tags(uid) if t not in remove] + list(add_tags)
+            set_tags(uid, tags)
+        updated += 1
+    return {"updated": updated, "missing": len(uids) - updated}
 
 
 @router.put("/api/photos/{uid}/tags")

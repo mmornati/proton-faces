@@ -10,17 +10,23 @@
 # bump both together. Everything else in requirements*.txt already has
 # cp315 or abi3 wheels, or builds from source (reverse_geocoder).
 
-FROM python:3.14-slim
+# Two stages: the builder compiles wheels (reverse_geocoder's Cython
+# extension needs build-essential) and downloads + verifies the models; the
+# runtime image only receives the virtualenv and /models, so compilers, curl
+# and unzip never ship. The base is pinned by digest (Dependabot bumps it);
+# both stages must use the same one so compiled extensions match the runtime.
+FROM python:3.14-slim@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76 AS builder
 
-# System deps: onnxruntime wheels need libgomp1; build-essential is required to
-# compile reverse_geocoder's Cython extension (insightface's own wheel is pure
-# Python as of >=2.0); curl downloads the baked CLIP models; unzip extracts the
-# pinned buffalo_l release asset. ffmpeg extracts video poster frames + reads
-# durations via ffprobe.
+# onnxruntime wheels need libgomp1 (also for the warm-up run below);
+# build-essential compiles reverse_geocoder; curl downloads the baked CLIP
+# models; unzip extracts the pinned buffalo_l release asset.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        libgomp1 libglib2.0-0 ffmpeg build-essential curl unzip \
+        libgomp1 libglib2.0-0 build-essential curl unzip \
     && rm -rf /var/lib/apt/lists/*
+
+RUN python -m venv /opt/venv
+ENV PATH=/opt/venv/bin:$PATH
 
 WORKDIR /app
 
@@ -88,6 +94,21 @@ RUN cd /models && sha256sum -c /app/models.sha256
 RUN unzip -o /models/insightface/models/buffalo_l.zip -d /models/insightface/models/buffalo_l/ \
     && rm /models/insightface/models/buffalo_l.zip
 
+FROM python:3.14-slim@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76
+
+# Runtime-only system deps: onnxruntime wheels need libgomp1; ffmpeg extracts
+# video poster frames and reads durations via ffprobe.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        libgomp1 libglib2.0-0 ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /opt/venv /opt/venv
+COPY --from=builder /models /models
+ENV PATH=/opt/venv/bin:$PATH
+ENV INSIGHTFACE_HOME=/models/insightface
+
+WORKDIR /app
 COPY src ./src
 WORKDIR /app/src
 

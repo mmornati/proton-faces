@@ -32,11 +32,28 @@ def api_thumb(uid: str, request: Request,
 @router.get("/api/photos/{uid}/full")
 async def api_full(uid: str, request: Request,
                     _: object = Depends(signed_or_token)):
-    """Serve the full-resolution image (cached on disk)."""
+    """Serve the full-resolution image (cached on disk).
+
+    ``?download=1`` adds ``Content-Disposition: attachment`` with the
+    photo's original file name, for the Download buttons.
+    """
     row = get_photo(uid)
     if row is None:
         raise HTTPException(404, "photo not found")
-    return await api._serve_full(uid, row, request)
+    resp = await api._serve_full(uid, row, request)
+    if request.query_params.get("download") in ("1", "true") and 200 <= resp.status_code < 300:
+        resp.headers["content-disposition"] = _attachment_header(row["name"] or f"{uid}")
+    return resp
+
+
+def _attachment_header(name: str) -> str:
+    """RFC 6266 attachment header: ASCII fallback plus the UTF-8 name."""
+    from urllib.parse import quote
+
+    base = name.replace("\\", "_").replace("/", "_").replace('"', "_").replace("\r", "_").replace("\n", "_")
+    ascii_name = base.encode("ascii", "replace").decode("ascii").replace("?", "_") or "photo"
+    return f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{quote(base, safe="")}'
+
 
 
 @router.get("/api/people/{person_id}/cover")

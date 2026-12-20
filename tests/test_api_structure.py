@@ -75,6 +75,7 @@ EXPECTED_ROUTES = {
     ("GET", "/api/photos"),
     ("GET", "/api/photos/anchors"),
     ("GET", "/api/photos/archived"),
+    ("POST", "/api/photos/bulk"),
     ("GET", "/api/photos/{uid}"),
     ("GET", "/api/photos/{uid}/faces"),
     ("GET", "/api/photos/{uid}/full"),

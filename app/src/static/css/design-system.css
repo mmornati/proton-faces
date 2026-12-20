@@ -640,3 +640,23 @@ body.dj-open { overflow: hidden; }
   .toast { bottom: 84px; width: calc(100vw - 24px); max-width: none; justify-content: center; }
 }
 .fzhint { color: var(--muted); font-size: 12px; margin-top: 6px; }
+
+/* ----- Grid multi-select ----- */
+.card .selbtn { position: absolute; top: 8px; left: 8px; width: 26px; height: 26px; padding: 0; display: grid; place-items: center; background: rgba(8,9,11,.5); border: 1.5px solid rgba(255,255,255,.7); border-radius: 50%; color: transparent; cursor: pointer; opacity: 0; transition: opacity .12s; z-index: 2; }
+.card:hover .selbtn, .card .selbtn:focus-visible, body.selecting .card .selbtn { opacity: 1; }
+.card.selected .selbtn { background: var(--accent); border-color: var(--accent); color: var(--on-accent); opacity: 1; }
+.card.selected img { outline: 3px solid var(--accent); outline-offset: -3px; transform: scale(.94); transition: transform .12s; }
+body.selecting .card img { cursor: pointer; }
+#selbar { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 60; display: flex; align-items: center; gap: 10px; padding: 8px 12px; max-width: calc(100vw - 24px); background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-lg); }
+#selbar[hidden] { display: none; }
+#selbar .selactions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+#selbar #selcount { font-weight: 650; white-space: nowrap; }
+#selbar .selclose { width: 32px; height: 32px; padding: 0; border-radius: 50%; font-size: 20px; line-height: 1; background: transparent; border: 0; color: var(--muted); cursor: pointer; }
+#selbar #seltag { width: 120px; }
+@media (max-width: 940px) {
+  .card .selbtn { top: 5px; left: 5px; width: 24px; height: 24px; opacity: 0; }
+  body.selecting .card .selbtn { opacity: 1; }
+  #selbar { left: 8px; right: 8px; bottom: calc(72px + env(safe-area-inset-bottom)); transform: none; max-width: none; flex-wrap: wrap; }
+  #selbar .selactions button, #selbar #seltag { min-height: 40px; }
+  #selbar #seltag { flex: 1 1 100px; font-size: 16px; }
+}
