@@ -33,7 +33,7 @@ def api_search(q: str, limit: int = 60, offset: int = 0,
         log.warning("clip text embed failed: %s", exc)
         raise HTTPException(503, "CLIP model unavailable")
     with telemetry.search_timer("text", "match"):
-        return api._semantic_search(vec, limit, user.id)
+        return api._semantic_search(vec, limit, user.id, offset)
 
 
 _pixel_cap_applied = False

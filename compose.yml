@@ -79,13 +79,14 @@ services:
       # photo library, and the bridge itself refuses to start without a token
       # unless BRIDGE_AUTH_DISABLED=1 is set explicitly.
       - BRIDGE_TOKEN=${BRIDGE_TOKEN:?set BRIDGE_TOKEN in .env (openssl rand -hex 32)}
-      # E2E manifest/address-key verification is DISABLED by default: the patched
-      # addresses.ts imports the armored public key without verifying its key token,
-      # and fileDownloader.ts skips verifyManifest(). Deliberate workaround for a
-      # Bun 1.2 WASM OpenPGP hang (cryptoProxy.decryptMessage) that stalls full-res
-      # downloads on migrated accounts that omit the deprecated PublicKey field.
-      # Set to 0 to restore full E2E verification (downloads may hang on such accounts).
-      - PROTON_DRIVE_SKIP_MANIFEST_VERIFICATION=${PROTON_DRIVE_SKIP_MANIFEST_VERIFICATION:-1}
+      # E2E manifest/address-key verification is ON by default. Setting 1 makes
+      # the patched addresses.ts import the armored public key without verifying
+      # its key token and fileDownloader.ts skip verifyManifest(): the workaround
+      # for a Bun 1.2 WASM OpenPGP hang (cryptoProxy.decryptMessage) that stalled
+      # full-res downloads on migrated accounts. The bridge now runs Bun 1.4, where
+      # a production install has downloaded with verification on and no hang.
+      # Set to 1 only if full-res downloads hang on your account (issue #39).
+      - PROTON_DRIVE_SKIP_MANIFEST_VERIFICATION=${PROTON_DRIVE_SKIP_MANIFEST_VERIFICATION:-0}
       # Full Proton SDK console logging (per-block download detail). Default
       # OFF — noisy `docker logs` and unaudited upstream statements. Set to 1
       # only when troubleshooting a bridge issue (issue #70).
@@ -209,6 +210,14 @@ services:
       # control API open. Generate with:  openssl rand -hex 32
       - INDEXER_TOKEN=${INDEXER_TOKEN:?set INDEXER_TOKEN in .env}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
+    healthcheck:
+      # /healthz is the status server's one auth-free route: a wedged or
+      # crashed indexer shows up as unhealthy instead of merely "running".
+      test: ["CMD", "python", "-c", "import os,urllib.request;urllib.request.urlopen('http://127.0.0.1:%s/healthz' % os.environ.get('INDEXER_STATUS_PORT', '8091'), timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
     networks:
       - internal
 

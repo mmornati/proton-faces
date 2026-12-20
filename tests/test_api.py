@@ -1086,6 +1086,16 @@ class TestPhotos:
         r = client.get("/api/photos/archived", headers=headers)
         assert [p["uid"] for p in r.json()["photos"]] == ["p2"]
 
+    def test_photo_grid_hides_archived_by_default(self, client, password_hash):
+        _seed_user(password_hash=password_hash)
+        _seed_done_photo("p1")
+        _seed_done_photo("p2", archived=1)
+        headers = _bearer(client)
+        r = client.get("/api/photos", headers=headers)
+        assert [p["uid"] for p in r.json()["photos"]] == ["p1"]
+        r = client.get("/api/photos", params={"include_archived": True}, headers=headers)
+        assert {p["uid"] for p in r.json()["photos"]} == {"p1", "p2"}
+
     def test_patch_photo_favorite_archive(self, client, password_hash):
         _seed_user(password_hash=password_hash)
         _seed_done_photo("p1")
@@ -2106,6 +2116,35 @@ class TestSearch:
         results = r.json()["results"]
         assert results[0]["uid"] == "p1"
         assert results[0]["score"] > 0.9
+
+    def test_search_skips_archived_and_hidden(self, client, monkeypatch, password_hash):
+        _seed_user(password_hash=password_hash)
+        _seed_done_photo("keep")
+        _seed_done_photo("arch", archived=1)
+        _seed_done_photo("hid", hidden=1)
+        for uid in ("keep", "arch", "hid"):
+            store.insert_clip(uid, _emb(5).tobytes())
+        monkeypatch.setattr(api, "embed_text", lambda text: _emb(5))
+        headers = _bearer(client)
+        r = client.get("/api/search", params={"q": "beach"}, headers=headers)
+        assert [p["uid"] for p in r.json()["results"]] == ["keep"]
+
+    def test_search_offset_pages_without_overlap(self, client, monkeypatch, password_hash):
+        _seed_user(password_hash=password_hash)
+        for i in range(7):
+            _seed_done_photo(f"p{i}", archived=1 if i == 2 else 0)
+            store.insert_clip(f"p{i}", _emb(i).tobytes())
+        monkeypatch.setattr(api, "embed_text", lambda text: _emb(5))
+        headers = _bearer(client)
+        pages = [
+            [p["uid"] for p in client.get("/api/search", params={"q": "x", "limit": 2, "offset": off},
+                                          headers=headers).json()["results"]]
+            for off in (0, 2, 4, 6)
+        ]
+        flat = [u for page in pages for u in page]
+        assert len(flat) == 6 and len(set(flat)) == 6
+        assert "p2" not in flat
+        assert pages[-1] == []
 
     def test_search_empty_query(self, client, password_hash):
         _seed_user(password_hash=password_hash)

@@ -194,6 +194,8 @@ def cluster_once(max_faces: int = 5000) -> int:
         # unlocks kd/ball-tree + BLAS paths instead of brute-force pairwise
         # cosine (the pre-change bottleneck on 5 k×512 runs).
         metric="euclidean",
+        # Explicit: scikit-learn 1.10 flips the default to copy=True.
+        copy=False,
     ).fit_predict(X)
 
     n_created = 0

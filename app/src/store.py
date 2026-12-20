@@ -499,12 +499,6 @@ def migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE photos ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0")
     # Indexes for the new columns.
     idx = {r["name"] for r in conn.execute("PRAGMA index_list(photos)")}
-    if "idx_photos_favorited" not in idx:
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_photos_favorited ON photos(favorited)")
-    if "idx_photos_archived" not in idx:
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_photos_archived ON photos(archived)")
-    if "idx_photos_hidden" not in idx:
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_photos_hidden ON photos(hidden)")
     if "idx_photos_sha1" not in idx:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_photos_sha1 ON photos(sha1)")
     if "idx_photos_status_pending" not in idx:
@@ -1375,6 +1369,24 @@ def face_counts_for_photos(uids: list[str]) -> dict[str, int]:
             ):
                 out[r["photo_uid"]] = int(r["n"])
     return out
+
+
+def photos_missing_clip(limit: int = 64, exclude: set[str] | None = None) -> list[sqlite3.Row]:
+    """Done photos with a thumbnail but no CLIP embedding (e.g. video posters).
+
+    Videos take the full-res path, which writes a poster and marks the row
+    done without running the CLIP worker, so they never reached text search.
+    """
+    exclude = exclude or set()
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT uid, thumb_path FROM photos p WHERE status='done' "
+            "AND thumb_path IS NOT NULL AND thumb_path != '' "
+            "AND NOT EXISTS (SELECT 1 FROM clips c WHERE c.photo_uid = p.uid) "
+            "ORDER BY capture_time DESC LIMIT ?",
+            (limit + len(exclude),),
+        ).fetchall()
+    return [r for r in rows if r["uid"] not in exclude][:limit]
 
 
 def clip_exists(photo_uid: str, conn: sqlite3.Connection | None = None) -> bool:

@@ -26,6 +26,33 @@ import store
 from api import app  # noqa: F401  (registers FastAPI routes; also runs init)
 from auth import MAX_PASSWORD_BYTES, hash_password, password_too_long
 
+_PROBE_PATHS = frozenset({"/api/status", "/api/health", "/healthz"})
+
+
+class QuietProbeFilter(logging.Filter):
+    """Drop uvicorn access lines for successful health/status probes.
+
+    The compose healthcheck and the UI footer hit /api/status every few
+    seconds; on a live install they were most of the app's log volume and
+    buried the requests worth reading. Failures are still logged.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if not isinstance(args, tuple) or len(args) < 5:
+            return True
+        _client, method, path, _version, status = args[:5]
+        return not (
+            method in ("GET", "HEAD")
+            and str(path).split("?", 1)[0] in _PROBE_PATHS
+            and isinstance(status, int)
+            and status < 400
+        )
+
+
+logging.getLogger("uvicorn.access").addFilter(QuietProbeFilter())
+
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",

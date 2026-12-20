@@ -172,9 +172,18 @@ Or just `cp data/index.sqlite3 backup.sqlite3` after `docker compose stop` (cons
 
 ```bash
 docker compose down
-cp backup.sqlite3 data/index.sqlite3
+docker compose run --rm --no-deps app python restore_db.py /data/_backups/<file>.sqlite3
 docker compose up -d
 ```
+
+`restore_db.py` refuses a backup that fails `PRAGMA integrity_check`, then
+moves the live `index.sqlite3` **and its `-wal` / `-shm` files** aside
+(suffix `.pre-restore-<timestamp>`) before copying the backup in. Never copy a
+backup over `index.sqlite3` by hand while an old `index.sqlite3-wal` sits next
+to it: SQLite would replay the previous database's pages onto the restored
+file. A backup outside the data volume can be mounted in with
+`-v "$PWD/backup.sqlite3:/restore.sqlite3:ro"` and restored from
+`/restore.sqlite3`.
 
 The indexer will pick up the restored DB and re-sync the missing thumbnails.
 

@@ -44,7 +44,7 @@ FULL_URL_TTL_SEC = 3600
 @router.get("/api/photos")
 def api_photos(limit: int = 200, offset: int = 0, place: str | None = None,
                before: int | None = None, only_favorites: bool = False,
-               include_archived: bool = True, tag: str | None = None,
+               include_archived: bool = False, tag: str | None = None,
                after: int | None = None,
                user: CurrentUser = Depends(require_user)):
     """List photos with optional filters."""

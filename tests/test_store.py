@@ -1847,6 +1847,27 @@ class TestPerfPass:
         assert not {"idx_photos_status", "idx_photos_favorited", "idx_photos_archived", "idx_photos_hidden"} & names
         assert {"idx_photos_place_done", "idx_photos_gps_missing", "idx_photos_status_time"} <= names
 
+    def test_reinit_does_not_rebuild_dropped_indexes(self, tmp_db):
+        created: list[str] = []
+        orig = store.migrate
+
+        def traced(conn):
+            conn.set_trace_callback(
+                lambda q: created.append(q) if q.lstrip().upper().startswith("CREATE INDEX") else None
+            )
+            try:
+                orig(conn)
+            finally:
+                conn.set_trace_callback(None)
+
+        store.migrate = traced
+        try:
+            store.init_db()
+        finally:
+            store.migrate = orig
+        dropped = ("idx_photos_favorited", "idx_photos_archived", "idx_photos_hidden")
+        assert not [q for q in created if any(name in q for name in dropped)]
+
     def test_favorites_query_drives_from_favorites(self, tmp_db):
         uid = store.create_user(username="f", password_hash="x", role="read", display_name="f")
         store.upsert_photos([_photo(f"p{i}", capture_time=i) for i in range(5)])

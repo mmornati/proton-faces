@@ -54,6 +54,7 @@ from store import (
     insert_face,
     mark_gps_checked,
     mark_pending_removal,
+    photos_missing_clip,
     purge_deleted_photo_media,
     release_download_claims,
     reset_stuck_fullres,
@@ -1347,6 +1348,8 @@ def _albums_loop() -> None:
     while True:
         try:
             _sync_albums_once()
+        except BridgeTransientError as exc:
+            log.warning("albums sync skipped: Proton unavailable (%s)", exc.status_code)
         except Exception as exc:  # pragma: no cover
             log.exception("albums sync error: %s", exc)
         time.sleep(settings.sync_interval)
@@ -1487,6 +1490,7 @@ def start() -> list[threading.Thread]:
         threading.Thread(target=_supervised(_gps_loop), name="gps", daemon=True),
         threading.Thread(target=_supervised(_albums_loop), name="albums", daemon=True),
         threading.Thread(target=_supervised(_sidecar_loop), name="sidecar", daemon=True),
+        threading.Thread(target=_supervised(_clip_backfill_loop), name="clip-backfill", daemon=True),
     ]
     for i in range(settings.workers):
         threads.append(threading.Thread(target=_supervised(_worker_loop), name=f"worker-{i}", daemon=True))
@@ -1573,6 +1577,9 @@ def _sync_loop() -> None:
         if due or first_run or requested:
             try:
                 _run_full_scan_and_cleanup()
+            except BridgeTransientError as exc:
+                log.warning("full scan skipped: Proton unavailable (%s), retrying next cycle", exc.status_code)
+                _runtime["last_sync_error"] = f"{type(exc).__name__}: {exc}"
             except Exception as exc:  # pragma: no cover
                 log.exception("full scan error: %s", exc)
                 _runtime["last_sync_error"] = f"{type(exc).__name__}: {exc}"
@@ -1586,6 +1593,10 @@ def _sync_loop() -> None:
         try:
             with telemetry.job_run("sync_tip"):
                 new_uploads = _tip_check(cfg)
+        except BridgeTransientError as exc:
+            log.warning("tip check skipped: Proton unavailable (%s), retrying next cycle", exc.status_code)
+            _runtime["last_sync_error"] = f"{type(exc).__name__}: {exc}"
+            continue
         except Exception as exc:  # pragma: no cover
             log.exception("tip check failed: %s", exc)
             _runtime["last_sync_error"] = f"{type(exc).__name__}: {exc}"
@@ -1808,6 +1819,48 @@ def enrich_places() -> int:
                 matched += 1
     log.info("gps place enrichment: %d photos", matched)
     return matched
+
+
+_CLIP_BACKFILL_BATCH = 32
+_CLIP_BACKFILL_IDLE_SEC = 600
+_clip_backfill_failed: set[str] = set()
+
+
+def _clip_backfill_once(batch: int = _CLIP_BACKFILL_BATCH) -> int:
+    """Embed the thumbnails of done photos that have no CLIP vector; return how many."""
+    rows = photos_missing_clip(limit=batch, exclude=_clip_backfill_failed)
+    done = 0
+    for r in rows:
+        uid = r["uid"]
+        path = settings.thumb_dir / r["thumb_path"]
+        try:
+            with Image.open(path) as img:
+                vec = embed_pil(img.convert("RGB"))
+            if vec is None:
+                raise RuntimeError("CLIP model unavailable")
+            insert_clip(uid, vec.tobytes())
+            done += 1
+        except Exception as exc:
+            _clip_backfill_failed.add(uid)
+            log.warning("clip backfill: skipping %s: %s", uid, exc)
+    if done:
+        _sidcar_mark_dirty()
+    return done
+
+
+def _clip_backfill_loop() -> None:
+    """Give video posters (and any other done photo missing one) a CLIP vector."""
+    while True:
+        try:
+            n = _clip_backfill_once()
+        except Exception as exc:  # pragma: no cover
+            log.exception("clip backfill error: %s", exc)
+            n = 0
+        if n:
+            log.info("clip backfill: embedded %d photos", n)
+            time.sleep(5)
+        else:
+            time.sleep(_CLIP_BACKFILL_IDLE_SEC)
 
 
 def _gps_loop() -> None:
