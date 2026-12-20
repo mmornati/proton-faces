@@ -2823,6 +2823,33 @@ def filtered_photos(limit: int = 200, offset: int = 0, **filters) -> list[sqlite
         ).fetchall()
 
 
+def photos_in_places(places: list[str], limit: int = 200, offset: int = 0, oldest_first: bool = False,
+                     **filters) -> list[sqlite3.Row]:
+    """Photos whose place is exactly one of ``places`` and that match the filters, by date."""
+    if not places:
+        return []
+    clause, params = _filter_clause(**filters)
+    marks = ",".join("?" * len(places))
+    order = "ASC" if oldest_first else "DESC"
+    with get_conn() as conn:
+        return conn.execute(
+            f"SELECT p.* FROM photos p WHERE {clause} AND p.place IN ({marks}) "
+            f"ORDER BY p.capture_time {order} LIMIT ? OFFSET ?",
+            [*params, *places, limit, offset],
+        ).fetchall()
+
+
+def photo_uids_in_places(places: list[str], **filters) -> set[str]:
+    """Uids of the photos taken at one of ``places`` that match the filters."""
+    if not places:
+        return set()
+    clause, params = _filter_clause(**filters)
+    marks = ",".join("?" * len(places))
+    with get_conn() as conn:
+        return {r[0] for r in conn.execute(
+            f"SELECT p.uid FROM photos p WHERE {clause} AND p.place IN ({marks})", [*params, *places])}
+
+
 def filtered_photo_uids(**filters) -> set[str]:
     """Uids matching the filters, to restrict a similarity search to them."""
     clause, params = _filter_clause(**filters)

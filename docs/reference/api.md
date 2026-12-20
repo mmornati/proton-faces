@@ -100,7 +100,7 @@ Authentication is via `Authorization: Bearer <token>`. Get a token from `POST /a
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| GET | `/api/search?q=dog&limit=100&offset=0` | read | CLIP text search, paginated with `offset`; archived and hidden photos are left out |
+| GET | `/api/search?q=dog&limit=100&offset=0` | read | CLIP text search, paginated with `offset`; archived and hidden photos are left out. A city of the library in `q` becomes a place filter (`detect_place=false` turns it off) and the response then carries `interpreted: {place, query}`. `sort` is `relevance`, `date_desc` or `date_asc`: the date orders sort the 300 best matches by date |
 | POST | `/api/search/face` (multipart upload) | read | Face search by example |
 
 ## Admin: users

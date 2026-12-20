@@ -3630,3 +3630,68 @@ class TestMemoriesDates:
         r = client.get("/api/memories", params={"month": 99, "day": 0}, headers=_bearer(client))
         assert r.status_code == 200
         assert 1 <= r.json()["month"] <= 12 and 1 <= r.json()["day"] <= 31
+
+
+class TestSearchPlacesAndSort:
+    def _seed(self, monkeypatch, password_hash):
+        _seed_user(password_hash=password_hash)
+        _seed_done_photo("w_old", place="Willems, Nord-Pas-de-Calais", capture_time=1_000)
+        _seed_done_photo("w_new", place="Willems, Nord-Pas-de-Calais", capture_time=3_000)
+        _seed_done_photo("w_far", place="Willems, Nord-Pas-de-Calais", capture_time=2_000)
+        _seed_done_photo("elsewhere", place="Lille, Nord-Pas-de-Calais", capture_time=4_000)
+        store.insert_clip("w_old", _emb(5).tobytes())
+        store.insert_clip("w_new", (_emb(5) * 0.6 + _emb(6) * 0.8).tobytes())
+        store.insert_clip("w_far", _emb(7).tobytes())
+        store.insert_clip("elsewhere", _emb(5).tobytes())
+        seen = []
+        monkeypatch.setattr(api, "embed_text", lambda text: seen.append(text) or _emb(5))
+        return seen
+
+    def test_city_in_query_filters_and_rest_ranks(self, client, monkeypatch, password_hash):
+        seen = self._seed(monkeypatch, password_hash)
+        r = client.get("/api/search", params={"q": "maison à willems"}, headers=_bearer(client))
+        body = r.json()
+        assert seen == ["maison"]
+        assert [p["uid"] for p in body["results"]] == ["w_old", "w_new", "w_far"]
+        assert body["interpreted"] == {"place": "Willems", "query": "maison"}
+
+    def test_detect_place_can_be_turned_off(self, client, monkeypatch, password_hash):
+        seen = self._seed(monkeypatch, password_hash)
+        r = client.get("/api/search", params={"q": "maison willems", "detect_place": "false"},
+                       headers=_bearer(client))
+        assert seen == ["maison willems"]
+        assert "interpreted" not in r.json()
+        assert "elsewhere" in [p["uid"] for p in r.json()["results"]]
+
+    def test_explicit_place_filter_wins(self, client, monkeypatch, password_hash):
+        seen = self._seed(monkeypatch, password_hash)
+        r = client.get("/api/search", params={"q": "willems", "place": "Lille"}, headers=_bearer(client))
+        assert seen == ["willems"]
+        assert [p["uid"] for p in r.json()["results"]] == ["elsewhere"]
+
+    def test_city_alone_lists_its_photos_by_date(self, client, monkeypatch, password_hash):
+        seen = self._seed(monkeypatch, password_hash)
+        headers = _bearer(client)
+        r = client.get("/api/search", params={"q": "Willems"}, headers=headers)
+        assert seen == []
+        assert [p["uid"] for p in r.json()["results"]] == ["w_new", "w_far", "w_old"]
+        assert all(p["score"] is None for p in r.json()["results"])
+        r = client.get("/api/search", params={"q": "Willems", "sort": "date_asc"}, headers=headers)
+        assert [p["uid"] for p in r.json()["results"]] == ["w_old", "w_far", "w_new"]
+
+    def test_date_sort_orders_best_matches_by_date(self, client, monkeypatch, password_hash):
+        self._seed(monkeypatch, password_hash)
+        headers = _bearer(client)
+        import api_common
+        monkeypatch.setattr(api_common, "SEARCH_DATE_SORT_POOL", 3)
+        r = client.get("/api/search", params={"q": "chien", "sort": "date_desc"}, headers=headers)
+        # The 3 best matches (w_far scores 0) in date order, newest first.
+        assert [p["uid"] for p in r.json()["results"]] == ["elsewhere", "w_new", "w_old"]
+        r = client.get("/api/search", params={"q": "chien", "sort": "date_asc", "limit": 1, "offset": 1},
+                       headers=headers)
+        assert [p["uid"] for p in r.json()["results"]] == ["w_new"]
+
+    def test_unknown_sort_rejected(self, client, monkeypatch, password_hash):
+        self._seed(monkeypatch, password_hash)
+        r = client.get("/api/search", params={"q": "chien", "sort": "random"}, headers=_bearer(client))
+        assert r.status_code == 400
