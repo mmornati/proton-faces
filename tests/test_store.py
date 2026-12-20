@@ -1152,6 +1152,37 @@ class TestGcEmptyPeople:
 
 
 class TestPhotosQuery:
+    def test_keyset_cursor_walks_every_photo_once(self, tmp_db):
+        # Ties on capture_time and undated photos are the tricky cases.
+        times = [5000, 4000, 4000, 4000, 3000, None, 2000, None, 4000]
+        store.upsert_photos([_photo(f"k{i}", capture_time=t) for i, t in enumerate(times)])
+        for i in range(len(times)):
+            store.set_photo_done(f"k{i}", f"k{i}.webp", None, None)
+        full = [r["uid"] for r in store.done_photos(limit=100)]
+        assert full[-2:] == ["k7", "k5"]  # undated last, uid DESC
+        for page in (1, 2, 4):
+            seen = []
+            rows = store.done_photos(limit=page)
+            while rows:
+                seen += [r["uid"] for r in rows]
+                cur = store.parse_photo_cursor(store.photo_cursor(rows[-1]))
+                rows = store.done_photos(limit=page, cursor=cur)
+            assert seen == full, page
+
+    def test_keyset_cursor_ignores_offset_and_keeps_filters(self, tmp_db):
+        store.upsert_photos([_photo(f"c{i}", capture_time=1000 + i) for i in range(5)])
+        for i in range(5):
+            store.set_photo_done(f"c{i}", f"c{i}.webp", None, None)
+        store.set_archived("c2", True)
+        rows = store.done_photos(limit=10, offset=3, include_archived=False, cursor=(1004, "c4"))
+        assert [r["uid"] for r in rows] == ["c3", "c1", "c0"]
+
+    def test_parse_photo_cursor(self):
+        assert store.parse_photo_cursor("123:abc") == (123, "abc")
+        assert store.parse_photo_cursor(":abc") == (None, "abc")
+        for bad in ("", "abc", "12:", "x:abc"):
+            assert store.parse_photo_cursor(bad) is None
+
     def test_done_photos_and_filters(self, tmp_db):
         store.upsert_photos(
             [_photo("p1", capture_time=1000), _photo("p2", capture_time=2000), _photo("p3", capture_time=3000)]
@@ -1167,6 +1198,12 @@ class TestPhotosQuery:
         assert [r["uid"] for r in favs] == ["p2"]
         before = store.done_photos(limit=10, before=2500)
         assert [r["uid"] for r in before] == ["p2", "p1"]
+        after = store.done_photos(limit=10, after=1000)
+        assert [r["uid"] for r in after] == ["p3", "p2"]
+        nearest = store.done_photos(limit=1, after=1000)
+        assert [r["uid"] for r in nearest] == ["p2"]
+        further = store.done_photos(limit=1, offset=1, after=1000)
+        assert [r["uid"] for r in further] == ["p3"]
         excluded = store.done_photos(limit=10, include_archived=False)
         assert [r["uid"] for r in excluded] == ["p3", "p2", "p1"]
 
@@ -1277,7 +1314,7 @@ class TestSargableQueries:
         store.set_photo_done("p1", "t.webp", None, None)
         plans = self._plans(
             "SELECT substr(date(capture_time, 'unixepoch'), 1, 7) AS ym, "
-            "MAX(capture_time) AS first_ts FROM photos INDEXED BY idx_photos_ym "
+            "MAX(capture_time) AS first_ts, COUNT(*) AS n FROM photos INDEXED BY idx_photos_ym "
             "WHERE status='done' AND thumb_path IS NOT NULL AND thumb_path != '' "
             "AND capture_time IS NOT NULL "
             "GROUP BY ym ORDER BY ym DESC LIMIT ?",
@@ -1562,6 +1599,7 @@ class TestDuplicatesAndMemories:
         anchors = store.photo_anchors()
         assert anchors[0]["ym"] == "2021-01"
         assert anchors[0]["first_ts"] == 1609459200
+        assert anchors[0]["n"] == 1
 
 
 class TestUsersAndTokens:
@@ -1840,6 +1878,27 @@ class TestPerfPass:
         assert not {"idx_photos_status", "idx_photos_favorited", "idx_photos_archived", "idx_photos_hidden"} & names
         assert {"idx_photos_place_done", "idx_photos_gps_missing", "idx_photos_status_time"} <= names
 
+    def test_reinit_does_not_rebuild_dropped_indexes(self, tmp_db):
+        created: list[str] = []
+        orig = store.migrate
+
+        def traced(conn):
+            conn.set_trace_callback(
+                lambda q: created.append(q) if q.lstrip().upper().startswith("CREATE INDEX") else None
+            )
+            try:
+                orig(conn)
+            finally:
+                conn.set_trace_callback(None)
+
+        store.migrate = traced
+        try:
+            store.init_db()
+        finally:
+            store.migrate = orig
+        dropped = ("idx_photos_favorited", "idx_photos_archived", "idx_photos_hidden")
+        assert not [q for q in created if any(name in q for name in dropped)]
+
     def test_favorites_query_drives_from_favorites(self, tmp_db):
         uid = store.create_user(username="f", password_hash="x", role="read", display_name="f")
         store.upsert_photos([_photo(f"p{i}", capture_time=i) for i in range(5)])
@@ -1957,3 +2016,25 @@ class TestSqliteMmap:
         store._close_local_conns()
         with store.get_conn() as conn:
             assert conn.execute("PRAGMA mmap_size").fetchone()[0] == 64 * 1024 * 1024
+
+
+class TestPhotosInPlaces:
+    def _seed(self):
+        for uid, place, ts in (("a", "Willems, Nord", 1), ("b", "Willems, Nord", 3), ("c", "Willemsville, X", 2),
+                               ("d", None, 4)):
+            store.upsert_photos([{"uid": uid, "name": uid, "media_type": "image/jpeg", "capture_time": ts}])
+            store.set_photo_done(uid, f"{uid}.webp", None, place)
+
+    def test_exact_place_match_by_date(self, tmp_db):
+        self._seed()
+        assert [r["uid"] for r in store.photos_in_places(["Willems, Nord"])] == ["b", "a"]
+        assert [r["uid"] for r in store.photos_in_places(["Willems, Nord"], oldest_first=True)] == ["a", "b"]
+        assert [r["uid"] for r in store.photos_in_places(["Willems, Nord"], limit=1, offset=1)] == ["a"]
+        assert store.photo_uids_in_places(["Willems, Nord", "Willemsville, X"]) == {"a", "b", "c"}
+
+    def test_empty_places_and_filters(self, tmp_db):
+        self._seed()
+        assert store.photos_in_places([]) == [] and store.photo_uids_in_places([]) == set()
+        store.set_archived("b", True)
+        assert store.photo_uids_in_places(["Willems, Nord"]) == {"a"}
+        assert store.photo_uids_in_places(["Willems, Nord"], date_from=2) == set()

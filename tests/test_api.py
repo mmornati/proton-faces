@@ -727,7 +727,8 @@ class TestSecurityHeaders:
         r = client.get("/")
         csp = r.headers["content-security-policy"]
         assert "default-src 'self'" in csp
-        assert "script-src 'self' 'unsafe-inline'" in csp
+        assert "script-src 'self';" in csp
+        assert "'unsafe-inline'" not in csp.split("script-src", 1)[1].split(";", 1)[0]
         assert "frame-ancestors 'none'" in csp
         assert r.headers["x-content-type-options"] == "nosniff"
         assert r.headers["x-frame-options"] == "DENY"
@@ -1086,6 +1087,107 @@ class TestPhotos:
         r = client.get("/api/photos/archived", headers=headers)
         assert [p["uid"] for p in r.json()["photos"]] == ["p2"]
 
+    def test_photo_grid_hides_archived_by_default(self, client, password_hash):
+        _seed_user(password_hash=password_hash)
+        _seed_done_photo("p1")
+        _seed_done_photo("p2", archived=1)
+        headers = _bearer(client)
+        r = client.get("/api/photos", headers=headers)
+        assert [p["uid"] for p in r.json()["photos"]] == ["p1"]
+        r = client.get("/api/photos", params={"include_archived": True}, headers=headers)
+        assert {p["uid"] for p in r.json()["photos"]} == {"p1", "p2"}
+
+    def test_photo_grid_cursor_pagination(self, client, password_hash):
+        _seed_user(password_hash=password_hash)
+        for i in range(5):
+            _seed_done_photo(f"g{i}", capture_time=1000 + i)
+        headers = _bearer(client)
+        seen, cursor = [], None
+        while True:
+            params = {"limit": 2, **({"cursor": cursor} if cursor else {})}
+            body = client.get("/api/photos", params=params, headers=headers).json()
+            seen += [p["uid"] for p in body["photos"]]
+            cursor = body["next_cursor"]
+            if not cursor:
+                break
+        assert seen == ["g4", "g3", "g2", "g1", "g0"]
+        assert client.get("/api/photos", params={"cursor": "nope"}, headers=headers).status_code == 400
+        # The date-jump "newer" path keeps its offset paging and has no cursor.
+        assert "next_cursor" not in client.get("/api/photos", params={"after": 1000}, headers=headers).json()
+
+    def _seed_filter_library(self):
+        a = store.create_person("Anna", None)
+        b = store.create_person("Bruno", None)
+        _seed_done_photo("both", capture_time=1_700_000_000, place="Lille, FR", tags=["mer"])
+        _seed_done_photo("anna", capture_time=1_600_000_000, place="Paris, FR")
+        _seed_done_photo("bruno", capture_time=1_650_000_000, place="Lille, FR", tags=["mer"])
+        _seed_done_photo("arch", capture_time=1_700_000_100, archived=1)
+        for uid, pids in (("both", (a, b)), ("anna", (a,)), ("bruno", (b,)), ("arch", (a, b))):
+            for pid in pids:
+                _seed_face(uid, person_id=pid)
+        return a, b
+
+    def test_filters_people_together(self, client, password_hash):
+        _seed_user(password_hash=password_hash)
+        a, b = self._seed_filter_library()
+        headers = _bearer(client)
+        r = client.get("/api/photos", params=[("person", a), ("person", b)], headers=headers)
+        assert [p["uid"] for p in r.json()["photos"]] == ["both"]
+        r = client.get("/api/photos", params={"person": a}, headers=headers)
+        assert [p["uid"] for p in r.json()["photos"]] == ["both", "anna"]
+
+    def test_filters_combine_place_tag_dates(self, client, password_hash):
+        _seed_user(password_hash=password_hash)
+        self._seed_filter_library()
+        headers = _bearer(client)
+        r = client.get("/api/photos", params={"place": "lille", "tag": "MER"}, headers=headers)
+        assert [p["uid"] for p in r.json()["photos"]] == ["both", "bruno"]
+        r = client.get("/api/photos", params={"place": "lille", "date_from": 1_680_000_000}, headers=headers)
+        assert [p["uid"] for p in r.json()["photos"]] == ["both"]
+        r = client.get("/api/photos", params={"date_to": 1_620_000_000}, headers=headers)
+        assert [p["uid"] for p in r.json()["photos"]] == ["anna"]
+
+    def test_search_within_filters(self, client, monkeypatch, password_hash):
+        _seed_user(password_hash=password_hash)
+        a, b = self._seed_filter_library()
+        for uid in ("both", "anna", "bruno", "arch"):
+            store.insert_clip(uid, _emb(5).tobytes())
+        monkeypatch.setattr(api, "embed_text", lambda text: _emb(5))
+        headers = _bearer(client)
+        r = client.get("/api/search", params=[("q", "x"), ("person", b)], headers=headers)
+        assert {p["uid"] for p in r.json()["results"]} == {"both", "bruno"}
+        r = client.get("/api/search", params={"q": "x", "place": "nowhere"}, headers=headers)
+        assert r.json()["results"] == []
+
+    def test_bulk_favorite_archive_and_tags(self, client, password_hash):
+        _seed_user(password_hash=password_hash)
+        for uid in ("a", "b", "c"):
+            _seed_done_photo(uid, tags=["old"])
+        headers = _bearer(client)
+        r = client.post("/api/photos/bulk", json={
+            "uids": ["a", "b", "nope", "a"], "favorited": True, "archived": True,
+            "add_tags": ["Mer"], "remove_tags": ["old"],
+        }, headers=headers)
+        assert r.status_code == 200
+        assert r.json() == {"updated": 2, "missing": 1}
+        uid = store.get_user_by_username("admin")["id"]
+        assert store.is_favorite(uid, "a") and store.is_favorite(uid, "b")
+        assert not store.is_favorite(uid, "c")
+        assert store.get_tags("a") == ["mer"] and store.get_tags("c") == ["old"]
+        assert {p["uid"] for p in client.get("/api/photos/archived", headers=headers).json()["photos"]} == {"a", "b"}
+
+    def test_bulk_validation_and_role(self, client, password_hash):
+        _seed_user(password_hash=password_hash)
+        _seed_user("reader", "read", password_hash)
+        headers = _bearer(client)
+        assert client.post("/api/photos/bulk", json={"uids": []}, headers=headers).status_code == 400
+        assert client.post("/api/photos/bulk", json={"uids": ["a"]}, headers=headers).status_code == 400
+        too_many = {"uids": [f"u{i}" for i in range(501)], "archived": True}
+        assert client.post("/api/photos/bulk", json=too_many, headers=headers).status_code == 400
+        reader = _bearer(client, "reader")
+        assert client.post("/api/photos/bulk", json={"uids": ["a"], "archived": True},
+                           headers=reader).status_code == 403
+
     def test_patch_photo_favorite_archive(self, client, password_hash):
         _seed_user(password_hash=password_hash)
         _seed_done_photo("p1")
@@ -1160,6 +1262,16 @@ class TestPhotos:
         r = client.get("/api/photos/anchors", headers=headers)
         assert r.status_code == 200
         assert r.json()["anchors"][0]["ym"] == "2023-11"
+        assert r.json()["anchors"][0]["n"] == 1
+
+    def test_photos_after(self, client, password_hash):
+        _seed_user(password_hash=password_hash)
+        _seed_done_photo("p1", capture_time=1000)
+        _seed_done_photo("p2", capture_time=2000)
+        _seed_done_photo("p3", capture_time=3000)
+        r = client.get("/api/photos?after=1000&limit=1", headers=_bearer(client))
+        assert r.status_code == 200
+        assert [p["uid"] for p in r.json()["photos"]] == ["p2"]
 
     def test_thumb(self, client, password_hash):
         _seed_user(password_hash=password_hash)
@@ -1223,6 +1335,19 @@ class TestPhotos:
         r = client.get("/api/photos/p1/full", headers=_bearer(client))
         assert r.status_code == 200
         assert r.headers["content-type"] == "image/jpeg"
+
+    def test_full_photo_download_sets_attachment_name(self, client, monkeypatch, password_hash):
+        _seed_user(password_hash=password_hash)
+        _seed_done_photo("p1", name='Été "plage".jpg')
+        monkeypatch.setattr(bridge_client, "_bridge", CustomFullBridge(FakeResp(b"\xff\xd8\xff" + b"x" * 10)))
+        headers = _bearer(client)
+        r = client.get("/api/photos/p1/full", params={"download": 1}, headers=headers)
+        assert r.status_code == 200
+        cd = r.headers["content-disposition"]
+        assert cd.startswith('attachment; filename="_t_ _plage_.jpg"')
+        assert "filename*=UTF-8''%C3%89t%C3%A9%20_plage_.jpg" in cd
+        r = client.get("/api/photos/p1/full", headers=headers)
+        assert "content-disposition" not in r.headers
 
     def test_full_photo_cached_after_first_fetch(self, client, monkeypatch, password_hash):
         _seed_user(password_hash=password_hash)
@@ -1751,6 +1876,86 @@ class TestBinaryEndpointAuth:
         assert store.get_person(pa) is None
         assert store.get_person(pb)["face_count"] == 2
 
+    def test_merge_can_be_undone(self, client, password_hash):
+        _seed_user(password_hash=password_hash)
+        for uid in ("p1", "p2", "p3"):
+            _seed_done_photo(uid)
+        fa1, fa2 = _seed_face("p1"), _seed_face("p2")
+        fb = _seed_face("p3")
+        pa = store.create_person(name="Alice", cover_uid="p1", cover_face_id=fa1)
+        pb = store.create_person(name=None, cover_uid=None, cover_face_id=None)
+        for f in (fa1, fa2):
+            store.assign_face_person(f, pa)
+        store.assign_face_person(fb, pb)
+        headers = _bearer(client)
+        r = client.post(f"/api/people/{pa}/merge", json={"target_id": pb}, headers=headers)
+        undo_id = r.json()["undo_id"]
+        assert store.get_person(pb)["name"] == "Alice"
+        merges = client.get("/api/people/merges", headers=headers).json()["merges"]
+        assert merges[0]["id"] == undo_id and merges[0]["source_names"] == ["Alice"]
+        assert merges[0]["face_count"] == 2
+
+        r = client.post(f"/api/people/merges/{undo_id}/undo", headers=headers)
+        assert r.status_code == 200 and r.json()["restored"] == [pa]
+        restored = store.get_person(pa)
+        assert restored["name"] == "Alice" and restored["face_count"] == 2
+        target = store.get_person(pb)
+        assert target["face_count"] == 1 and target["name"] is None and target["cover_face_id"] is None
+        assert client.post(f"/api/people/merges/{undo_id}/undo", headers=headers).status_code == 409
+        assert client.get("/api/people/merges", headers=headers).json()["merges"] == []
+
+    def test_undo_merge_all_reverts_propagated_faces(self, client, monkeypatch, password_hash):
+        _seed_user(password_hash=password_hash)
+        for uid in ("p1", "p2", "p3", "p4"):
+            _seed_done_photo(uid)
+        f1, f2, f3, loose = (_seed_face(u) for u in ("p1", "p2", "p3", "p4"))
+        t = store.create_person(name="T", cover_uid="p1", cover_face_id=f1)
+        a = store.create_person(name=None, cover_uid=None)
+        b = store.create_person(name=None, cover_uid=None)
+        store.assign_face_person(f1, t)
+        store.assign_face_person(f2, a)
+        store.assign_face_person(f3, b)
+
+        def fake_propagate(target_id):
+            store.assign_face_person(loose, target_id)
+            return 1
+
+        monkeypatch.setattr(api, "_merge_propagate", fake_propagate)
+        headers = _bearer(client)
+        r = client.post(f"/api/people/{t}/merge_all", json={"source_ids": [a, b]}, headers=headers)
+        undo_id = r.json()["undo_id"]
+        assert store.get_person(t)["face_count"] == 4
+        assert client.post(f"/api/people/merges/{undo_id}/undo", headers=headers).status_code == 200
+        assert store.get_person(t)["face_count"] == 1
+        assert store.get_person(a)["face_count"] == 1 and store.get_person(b)["face_count"] == 1
+        with store.get_conn() as c:
+            assert c.execute("SELECT person_id FROM faces WHERE id=?", (loose,)).fetchone()[0] is None
+
+    def test_split_person(self, client, password_hash):
+        _seed_user(password_hash=password_hash)
+        _seed_user("reader", "read", password_hash)
+        for uid in ("p1", "p2", "p3"):
+            _seed_done_photo(uid)
+        f1, f2, f3 = (_seed_face(u) for u in ("p1", "p2", "p3"))
+        p = store.create_person(name="Mix", cover_uid="p2", cover_face_id=f2)
+        other = store.create_person(name="Other", cover_uid=None)
+        for f in (f1, f2):
+            store.assign_face_person(f, p)
+        store.assign_face_person(f3, other)
+        headers = _bearer(client)
+        r = client.post(f"/api/people/{p}/split", json={"face_ids": [f2, f3], "name": "Zoé"}, headers=headers)
+        assert r.status_code == 200 and r.json()["moved"] == 1
+        new = store.get_person(r.json()["new_person_id"])
+        assert new["name"] == "Zoé" and new["face_count"] == 1 and new["cover_face_id"] == f2
+        src = store.get_person(p)
+        assert src["face_count"] == 1 and src["cover_face_id"] is None
+        assert store.get_person(other)["face_count"] == 1
+        assert client.post(f"/api/people/{p}/split", json={"face_ids": [f3]}, headers=headers).status_code == 400
+        assert client.post(f"/api/people/{p}/split", json={"face_ids": "x"}, headers=headers).status_code == 400
+        assert client.post("/api/people/99999/split", json={"face_ids": [f1]}, headers=headers).status_code == 404
+        assert client.post(f"/api/people/{p}/split", json={"face_ids": [f1]},
+                           headers=_bearer(client, "reader")).status_code == 403
+
     def test_merge_person_self(self, client, password_hash):
         _seed_user(password_hash=password_hash)
         _seed_done_photo("p1")
@@ -2096,6 +2301,35 @@ class TestSearch:
         results = r.json()["results"]
         assert results[0]["uid"] == "p1"
         assert results[0]["score"] > 0.9
+
+    def test_search_skips_archived_and_hidden(self, client, monkeypatch, password_hash):
+        _seed_user(password_hash=password_hash)
+        _seed_done_photo("keep")
+        _seed_done_photo("arch", archived=1)
+        _seed_done_photo("hid", hidden=1)
+        for uid in ("keep", "arch", "hid"):
+            store.insert_clip(uid, _emb(5).tobytes())
+        monkeypatch.setattr(api, "embed_text", lambda text: _emb(5))
+        headers = _bearer(client)
+        r = client.get("/api/search", params={"q": "beach"}, headers=headers)
+        assert [p["uid"] for p in r.json()["results"]] == ["keep"]
+
+    def test_search_offset_pages_without_overlap(self, client, monkeypatch, password_hash):
+        _seed_user(password_hash=password_hash)
+        for i in range(7):
+            _seed_done_photo(f"p{i}", archived=1 if i == 2 else 0)
+            store.insert_clip(f"p{i}", _emb(i).tobytes())
+        monkeypatch.setattr(api, "embed_text", lambda text: _emb(5))
+        headers = _bearer(client)
+        pages = [
+            [p["uid"] for p in client.get("/api/search", params={"q": "x", "limit": 2, "offset": off},
+                                          headers=headers).json()["results"]]
+            for off in (0, 2, 4, 6)
+        ]
+        flat = [u for page in pages for u in page]
+        assert len(flat) == 6 and len(set(flat)) == 6
+        assert "p2" not in flat
+        assert pages[-1] == []
 
     def test_search_empty_query(self, client, password_hash):
         _seed_user(password_hash=password_hash)
@@ -3396,3 +3630,68 @@ class TestMemoriesDates:
         r = client.get("/api/memories", params={"month": 99, "day": 0}, headers=_bearer(client))
         assert r.status_code == 200
         assert 1 <= r.json()["month"] <= 12 and 1 <= r.json()["day"] <= 31
+
+
+class TestSearchPlacesAndSort:
+    def _seed(self, monkeypatch, password_hash):
+        _seed_user(password_hash=password_hash)
+        _seed_done_photo("w_old", place="Willems, Nord-Pas-de-Calais", capture_time=1_000)
+        _seed_done_photo("w_new", place="Willems, Nord-Pas-de-Calais", capture_time=3_000)
+        _seed_done_photo("w_far", place="Willems, Nord-Pas-de-Calais", capture_time=2_000)
+        _seed_done_photo("elsewhere", place="Lille, Nord-Pas-de-Calais", capture_time=4_000)
+        store.insert_clip("w_old", _emb(5).tobytes())
+        store.insert_clip("w_new", (_emb(5) * 0.6 + _emb(6) * 0.8).tobytes())
+        store.insert_clip("w_far", _emb(7).tobytes())
+        store.insert_clip("elsewhere", _emb(5).tobytes())
+        seen = []
+        monkeypatch.setattr(api, "embed_text", lambda text: seen.append(text) or _emb(5))
+        return seen
+
+    def test_city_in_query_filters_and_rest_ranks(self, client, monkeypatch, password_hash):
+        seen = self._seed(monkeypatch, password_hash)
+        r = client.get("/api/search", params={"q": "maison à willems"}, headers=_bearer(client))
+        body = r.json()
+        assert seen == ["maison"]
+        assert [p["uid"] for p in body["results"]] == ["w_old", "w_new", "w_far"]
+        assert body["interpreted"] == {"place": "Willems", "query": "maison"}
+
+    def test_detect_place_can_be_turned_off(self, client, monkeypatch, password_hash):
+        seen = self._seed(monkeypatch, password_hash)
+        r = client.get("/api/search", params={"q": "maison willems", "detect_place": "false"},
+                       headers=_bearer(client))
+        assert seen == ["maison willems"]
+        assert "interpreted" not in r.json()
+        assert "elsewhere" in [p["uid"] for p in r.json()["results"]]
+
+    def test_explicit_place_filter_wins(self, client, monkeypatch, password_hash):
+        seen = self._seed(monkeypatch, password_hash)
+        r = client.get("/api/search", params={"q": "willems", "place": "Lille"}, headers=_bearer(client))
+        assert seen == ["willems"]
+        assert [p["uid"] for p in r.json()["results"]] == ["elsewhere"]
+
+    def test_city_alone_lists_its_photos_by_date(self, client, monkeypatch, password_hash):
+        seen = self._seed(monkeypatch, password_hash)
+        headers = _bearer(client)
+        r = client.get("/api/search", params={"q": "Willems"}, headers=headers)
+        assert seen == []
+        assert [p["uid"] for p in r.json()["results"]] == ["w_new", "w_far", "w_old"]
+        assert all(p["score"] is None for p in r.json()["results"])
+        r = client.get("/api/search", params={"q": "Willems", "sort": "date_asc"}, headers=headers)
+        assert [p["uid"] for p in r.json()["results"]] == ["w_old", "w_far", "w_new"]
+
+    def test_date_sort_orders_best_matches_by_date(self, client, monkeypatch, password_hash):
+        self._seed(monkeypatch, password_hash)
+        headers = _bearer(client)
+        import api_common
+        monkeypatch.setattr(api_common, "SEARCH_DATE_SORT_POOL", 3)
+        r = client.get("/api/search", params={"q": "chien", "sort": "date_desc"}, headers=headers)
+        # The 3 best matches (w_far scores 0) in date order, newest first.
+        assert [p["uid"] for p in r.json()["results"]] == ["elsewhere", "w_new", "w_old"]
+        r = client.get("/api/search", params={"q": "chien", "sort": "date_asc", "limit": 1, "offset": 1},
+                       headers=headers)
+        assert [p["uid"] for p in r.json()["results"]] == ["w_new"]
+
+    def test_unknown_sort_rejected(self, client, monkeypatch, password_hash):
+        self._seed(monkeypatch, password_hash)
+        r = client.get("/api/search", params={"q": "chien", "sort": "random"}, headers=_bearer(client))
+        assert r.status_code == 400

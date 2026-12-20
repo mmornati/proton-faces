@@ -225,6 +225,29 @@ CREATE TABLE IF NOT EXISTS pending_2fa (
 CREATE INDEX IF NOT EXISTS idx_pending_2fa_user ON pending_2fa(user_id);
 CREATE INDEX IF NOT EXISTS idx_pending_2fa_exp  ON pending_2fa(expires_at);
 
+-- Undo journal for people merges: what each merge moved, so it can be
+-- reverted from the UI. Rows older than MERGE_LOG_KEEP_SEC are dropped.
+CREATE TABLE IF NOT EXISTS merge_log (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at  INTEGER NOT NULL,
+    target_id   INTEGER NOT NULL,
+    data        TEXT NOT NULL      -- JSON: target_before, sources[], propagated[]
+);
+CREATE INDEX IF NOT EXISTS idx_merge_log_created ON merge_log(created_at);
+
+-- Login rate-limiter state shared by every app worker and kept across
+-- restarts (auth.check_login_rate_limit). kind 'pair' keys on ip + username,
+-- kind 'ip' on the source address alone.
+CREATE TABLE IF NOT EXISTS login_limits (
+    kind          TEXT    NOT NULL,
+    key           TEXT    NOT NULL,
+    failures      INTEGER NOT NULL DEFAULT 0,
+    lockout_count INTEGER NOT NULL DEFAULT 0,
+    locked_until  REAL    NOT NULL DEFAULT 0,
+    first_at      REAL    NOT NULL DEFAULT 0,
+    PRIMARY KEY (kind, key)
+);
+
 CREATE TABLE IF NOT EXISTS user_favorites (
     user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     photo_uid  TEXT    NOT NULL REFERENCES photos(uid) ON DELETE CASCADE,
@@ -499,12 +522,6 @@ def migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE photos ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0")
     # Indexes for the new columns.
     idx = {r["name"] for r in conn.execute("PRAGMA index_list(photos)")}
-    if "idx_photos_favorited" not in idx:
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_photos_favorited ON photos(favorited)")
-    if "idx_photos_archived" not in idx:
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_photos_archived ON photos(archived)")
-    if "idx_photos_hidden" not in idx:
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_photos_hidden ON photos(hidden)")
     if "idx_photos_sha1" not in idx:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_photos_sha1 ON photos(sha1)")
     if "idx_photos_status_pending" not in idx:
@@ -1377,6 +1394,24 @@ def face_counts_for_photos(uids: list[str]) -> dict[str, int]:
     return out
 
 
+def photos_missing_clip(limit: int = 64, exclude: set[str] | None = None) -> list[sqlite3.Row]:
+    """Done photos with a thumbnail but no CLIP embedding (e.g. video posters).
+
+    Videos take the full-res path, which writes a poster and marks the row
+    done without running the CLIP worker, so they never reached text search.
+    """
+    exclude = exclude or set()
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT uid, thumb_path FROM photos p WHERE status='done' "
+            "AND thumb_path IS NOT NULL AND thumb_path != '' "
+            "AND NOT EXISTS (SELECT 1 FROM clips c WHERE c.photo_uid = p.uid) "
+            "ORDER BY capture_time DESC LIMIT ?",
+            (limit + len(exclude),),
+        ).fetchall()
+    return [r for r in rows if r["uid"] not in exclude][:limit]
+
+
 def clip_exists(photo_uid: str, conn: sqlite3.Connection | None = None) -> bool:
     """Whether a photo already has a CLIP embedding (to skip recomputing it)."""
     with _with_conn(conn) as c:
@@ -1825,6 +1860,199 @@ def merge_people_bulk(source_ids: list[int], target_id: int) -> int:
     _recount_person(target_id)
     invalidate_embedding_cache()
     return merged
+
+
+def split_person(person_id: int, face_ids: list[int], name: str | None = None) -> tuple[int | None, int]:
+    """Move `face_ids` (those that belong to `person_id`) to a new person.
+
+    Returns (new_person_id, moved). Nothing is created when none of the
+    faces belongs to the person. The source person's cover is cleared when
+    its cover face moved, so it falls back to its best remaining face.
+    """
+    ids = sorted({int(f) for f in face_ids})
+    if not ids:
+        return None, 0
+    with get_conn() as conn:
+        owned: list[int] = []
+        for start in range(0, len(ids), _SQL_CHUNK):
+            chunk = ids[start : start + _SQL_CHUNK]
+            qmarks = ",".join("?" * len(chunk))
+            owned += [r[0] for r in conn.execute(
+                f"SELECT id FROM faces WHERE person_id=? AND id IN ({qmarks})", (person_id, *chunk))]
+        if not owned:
+            return None, 0
+        first = conn.execute(
+            "SELECT id, photo_uid FROM faces WHERE id IN (%s) ORDER BY confidence DESC LIMIT 1"
+            % ",".join("?" * min(len(owned), _SQL_CHUNK)), owned[:_SQL_CHUNK],
+        ).fetchone()
+        cur = conn.execute(
+            "INSERT INTO people (name, cover_uid, cover_face_id, created) VALUES (?,?,?,?)",
+            (name or None, first["photo_uid"], first["id"], int(time.time())),
+        )
+        new_id = int(cur.lastrowid)
+        for start in range(0, len(owned), _SQL_CHUNK):
+            chunk = owned[start : start + _SQL_CHUNK]
+            qmarks = ",".join("?" * len(chunk))
+            conn.execute(f"UPDATE faces SET person_id=? WHERE id IN ({qmarks})", (new_id, *chunk))
+        src = conn.execute("SELECT cover_face_id FROM people WHERE id=?", (person_id,)).fetchone()
+        if src and src["cover_face_id"] in set(owned):
+            conn.execute("UPDATE people SET cover_face_id=NULL, cover_uid=NULL WHERE id=?", (person_id,))
+    _recount_person(person_id)
+    _recount_person(new_id)
+    invalidate_embedding_cache()
+    return new_id, len(owned)
+
+
+MERGE_LOG_KEEP_SEC = 30 * 86400
+
+
+def snapshot_merge(target_id: int, source_ids: list[int]) -> dict:
+    """Capture what a merge of `source_ids` into `target_id` is about to change."""
+    with get_conn() as conn:
+        tgt = conn.execute(
+            "SELECT name, cover_uid, cover_face_id FROM people WHERE id=?", (target_id,)
+        ).fetchone()
+        target_faces = [r[0] for r in conn.execute("SELECT id FROM faces WHERE person_id=?", (target_id,))]
+        sources = []
+        for start in range(0, len(source_ids), _SQL_CHUNK):
+            chunk = [int(x) for x in source_ids[start : start + _SQL_CHUNK]]
+            qmarks = ",".join("?" * len(chunk))
+            rows = conn.execute(
+                f"SELECT id, name, cover_uid, cover_face_id, created FROM people WHERE id IN ({qmarks})", chunk
+            ).fetchall()
+            faces: dict[int, list[int]] = {}
+            for f in conn.execute(f"SELECT id, person_id FROM faces WHERE person_id IN ({qmarks})", chunk):
+                faces.setdefault(f["person_id"], []).append(f["id"])
+            for r in rows:
+                sources.append({
+                    "id": r["id"], "name": r["name"], "cover_uid": r["cover_uid"],
+                    "cover_face_id": r["cover_face_id"], "created": r["created"],
+                    "face_ids": faces.get(r["id"], []),
+                })
+    return {
+        "target_id": target_id,
+        "target_before": dict(tgt) if tgt else None,
+        "target_faces": target_faces,
+        "sources": sources,
+    }
+
+
+def record_merge(snapshot: dict) -> int | None:
+    """Journal a completed merge; returns the undo id (None when nothing merged)."""
+    sids = [src["id"] for src in snapshot["sources"]]
+    if not sids:
+        return None
+    before = set(snapshot["target_faces"])
+    moved = {f for src in snapshot["sources"] for f in src["face_ids"]}
+    now = int(time.time())
+    still = set(live_person_ids(sids))
+    merged = [src for src in snapshot["sources"] if src["id"] not in still]
+    if not merged:
+        return None
+    with get_conn() as conn:
+        after = {r[0] for r in conn.execute("SELECT id FROM faces WHERE person_id=?", (snapshot["target_id"],))}
+        data = {
+            "target_before": snapshot["target_before"],
+            "sources": merged,
+            # Unassigned faces the post-merge propagation pulled onto the target.
+            "propagated": sorted(after - before - moved),
+        }
+        conn.execute("DELETE FROM merge_log WHERE created_at < ?", (now - MERGE_LOG_KEEP_SEC,))
+        cur = conn.execute(
+            "INSERT INTO merge_log (created_at, target_id, data) VALUES (?, ?, ?)",
+            (now, snapshot["target_id"], json.dumps(data)),
+        )
+        return int(cur.lastrowid)
+
+
+def recent_merges(limit: int = 20) -> list[dict]:
+    """Newest merges that can still be undone."""
+    cutoff = int(time.time()) - MERGE_LOG_KEEP_SEC
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT m.id, m.created_at, m.target_id, m.data, p.name AS target_name "
+            "FROM merge_log m LEFT JOIN people p ON p.id = m.target_id "
+            "WHERE m.created_at >= ? ORDER BY m.id DESC LIMIT ?",
+            (cutoff, limit),
+        ).fetchall()
+    out = []
+    for r in rows:
+        data = json.loads(r["data"])
+        srcs = data.get("sources", [])
+        out.append({
+            "id": r["id"], "created_at": r["created_at"], "target_id": r["target_id"],
+            "target_name": r["target_name"],
+            "source_names": [src["name"] for src in srcs],
+            "source_count": len(srcs),
+            "face_count": sum(len(src["face_ids"]) for src in srcs),
+        })
+    return out
+
+
+class MergeUndoError(Exception):
+    pass
+
+
+def undo_merge(log_id: int) -> dict:
+    """Revert a journaled merge: recreate the source people and move their faces back.
+
+    Faces that were reassigned elsewhere since the merge stay where they are;
+    only faces still on the target move back. Raises MergeUndoError when the
+    entry is gone or the target person no longer exists.
+    """
+    with get_conn() as conn:
+        row = conn.execute("SELECT target_id, data FROM merge_log WHERE id=?", (log_id,)).fetchone()
+        if row is None:
+            raise MergeUndoError("merge not found (already undone or expired)")
+        target_id = row["target_id"]
+        if conn.execute("SELECT 1 FROM people WHERE id=?", (target_id,)).fetchone() is None:
+            raise MergeUndoError("the merged person no longer exists")
+        data = json.loads(row["data"])
+        restored: list[int] = []
+        for src in data.get("sources", []):
+            pid = src["id"]
+            if conn.execute("SELECT 1 FROM people WHERE id=?", (pid,)).fetchone() is None:
+                conn.execute(
+                    "INSERT INTO people (id, name, cover_uid, cover_face_id, created) VALUES (?, ?, ?, ?, ?)",
+                    (pid, src["name"], src["cover_uid"], src["cover_face_id"], src.get("created")),
+                )
+            else:
+                cur = conn.execute(
+                    "INSERT INTO people (name, cover_uid, cover_face_id, created) VALUES (?, ?, ?, ?)",
+                    (src["name"], src["cover_uid"], src["cover_face_id"], src.get("created")),
+                )
+                pid = int(cur.lastrowid)
+            ids = src.get("face_ids", [])
+            for start in range(0, len(ids), _SQL_CHUNK):
+                chunk = ids[start : start + _SQL_CHUNK]
+                qmarks = ",".join("?" * len(chunk))
+                conn.execute(
+                    f"UPDATE faces SET person_id=? WHERE person_id=? AND id IN ({qmarks})",
+                    (pid, target_id, *chunk),
+                )
+            restored.append(pid)
+        prop = data.get("propagated", [])
+        for start in range(0, len(prop), _SQL_CHUNK):
+            chunk = prop[start : start + _SQL_CHUNK]
+            qmarks = ",".join("?" * len(chunk))
+            conn.execute(
+                f"UPDATE faces SET person_id=NULL WHERE person_id=? AND id IN ({qmarks})",
+                (target_id, *chunk),
+            )
+        before = data.get("target_before") or {}
+        cur = conn.execute(
+            "SELECT name, cover_uid, cover_face_id FROM people WHERE id=?", (target_id,)
+        ).fetchone()
+        srcs = data.get("sources", [])
+        for col in ("name", "cover_uid", "cover_face_id"):
+            # Only undo a field the merge itself filled from a source.
+            if not before.get(col) and cur[col] and any(cur[col] == src.get(col) for src in srcs):
+                conn.execute(f"UPDATE people SET {col}=NULL WHERE id=?", (target_id,))
+        conn.execute("DELETE FROM merge_log WHERE id=?", (log_id,))
+    for pid in [target_id, *restored]:
+        _recount_person(pid)
+    invalidate_embedding_cache()
+    return {"target_id": target_id, "restored": restored}
 
 
 def face_ids_for_people(person_ids: list[int]) -> list[int]:
@@ -2353,15 +2581,26 @@ def map_markers(limit: int = 1000, q: str | None = None) -> list[sqlite3.Row]:
 
 def done_photos(limit: int = 200, offset: int = 0, before: int | None = None,
                 only_favorites: bool = False, include_archived: bool = True,
-                user_id: int | None = None) -> list[sqlite3.Row]:
+                user_id: int | None = None, after: int | None = None,
+                cursor: tuple[int | None, str] | None = None) -> list[sqlite3.Row]:
     """Indexed photos with thumbnails, newest first.
 
     `before` optionally restricts to photos captured at or before the given
     epoch timestamp (used as a date-anchor jump).
 
+    `after` returns the photos captured strictly after the given timestamp,
+    paged from the closest one outwards (offset counts from `after`), but
+    still returned newest first. The grid uses it to scroll back up towards
+    today after a date jump.
+
     `only_favorites=True` returns only photos the given user has favorited
     (used by the Favorites view). `include_archived=False` hides archived
     photos from the default grid — they remain accessible from the Archive view.
+
+    `cursor` = (capture_time, uid) of the last photo already shown: keyset
+    paging that stays fast at any depth (OFFSET walks every skipped row) and
+    never repeats or skips a photo when new ones arrive. It replaces `offset`.
+    Newest-first order is (capture_time DESC, uid DESC), undated photos last.
     """
     params: list = []
     if only_favorites:
@@ -2387,10 +2626,49 @@ def done_photos(limit: int = 200, offset: int = 0, before: int | None = None,
     if before is not None:
         sql += " AND capture_time <= ?"
         params.append(before)
-    sql += " ORDER BY capture_time DESC LIMIT ? OFFSET ?"
+    if after is not None:
+        sql += " AND capture_time > ? ORDER BY capture_time ASC LIMIT ? OFFSET ?"
+        params += [after, limit, offset]
+        with get_conn() as conn:
+            return conn.execute(sql, params).fetchall()[::-1]
+    if cursor is not None:
+        ctime, cuid = cursor
+        undated = f"SELECT * FROM ({sql} AND capture_time IS NULL AND uid < ? ORDER BY uid DESC LIMIT ?)"
+        if ctime is None:
+            with get_conn() as conn:
+                return conn.execute(undated, [*params, cuid, limit]).fetchall()
+        # Two index seeks instead of one OR (which forces a scan from the top):
+        # the dated rows at/below the cursor, then the undated tail.
+        dated = (f"SELECT * FROM ({sql} AND capture_time <= ? AND NOT (capture_time = ? AND uid >= ?) "
+                 "ORDER BY capture_time DESC, uid DESC LIMIT ?)")
+        compound = (f"SELECT * FROM ({dated} UNION ALL {undated}) "
+                    "ORDER BY capture_time IS NULL, capture_time DESC, uid DESC LIMIT ?")
+        with get_conn() as conn:
+            return conn.execute(
+                compound, [*params, ctime, ctime, cuid, limit, *params, "\uffff", limit, limit]
+            ).fetchall()
+    sql += " ORDER BY capture_time DESC, uid DESC LIMIT ? OFFSET ?"
     params += [limit, offset]
     with get_conn() as conn:
         return conn.execute(sql, params).fetchall()
+
+
+def photo_cursor(row: sqlite3.Row) -> str:
+    """Opaque keyset cursor for done_photos(cursor=...)."""
+    t = row["capture_time"]
+    return f"{'' if t is None else int(t)}:{row['uid']}"
+
+
+def parse_photo_cursor(raw: str) -> tuple[int | None, str] | None:
+    t, sep, uid = (raw or "").partition(":")
+    if not sep or not uid:
+        return None
+    if t == "":
+        return None, uid
+    try:
+        return int(t), uid
+    except ValueError:
+        return None
 
 
 def archived_photos(limit: int = 200, offset: int = 0) -> list[sqlite3.Row]:
@@ -2496,6 +2774,89 @@ def photos_by_tag(tag: str, limit: int = 200, offset: int = 0) -> list[sqlite3.R
         ).fetchall()
 
 
+FILTER_MAX_PEOPLE = 5
+
+
+def _filter_clause(person_ids: list[int] | None = None, place: str | None = None,
+                   tag: str | None = None, date_from: int | None = None,
+                   date_to: int | None = None, only_favorites: bool = False,
+                   user_id: int | None = None, include_archived: bool = False) -> tuple[str, list]:
+    """WHERE clause (over alias ``p``) for the combinable photo filters.
+
+    Every person in ``person_ids`` must appear in the photo (AND), which is
+    what "photos of A and B together" means.
+    """
+    where = [
+        "p.status='done'", "p.thumb_path IS NOT NULL", "p.thumb_path != ''", "p.hidden = 0",
+    ]
+    params: list = []
+    if not include_archived:
+        where.append("p.archived = 0")
+    for pid in (person_ids or [])[:FILTER_MAX_PEOPLE]:
+        where.append("EXISTS (SELECT 1 FROM faces f WHERE f.photo_uid = p.uid AND f.person_id = ?)")
+        params.append(int(pid))
+    if place:
+        where.append("p.place IS NOT NULL AND p.place COLLATE NOCASE LIKE ? ESCAPE '\\'")
+        params.append(f"%{_like_escape(place)}%")
+    if tag:
+        where.append("EXISTS (SELECT 1 FROM photo_tags pt WHERE pt.photo_uid = p.uid AND pt.tag = ?)")
+        params.append(tag.strip().lower())
+    if date_from is not None:
+        where.append("p.capture_time >= ?")
+        params.append(int(date_from))
+    if date_to is not None:
+        where.append("p.capture_time <= ?")
+        params.append(int(date_to))
+    if only_favorites:
+        where.append("EXISTS (SELECT 1 FROM user_favorites uf WHERE uf.photo_uid = p.uid AND uf.user_id = ?)")
+        params.append(user_id if user_id is not None else -1)
+    return " AND ".join(where), params
+
+
+def filtered_photos(limit: int = 200, offset: int = 0, **filters) -> list[sqlite3.Row]:
+    """Photos matching every given filter (see `_filter_clause`), newest first."""
+    clause, params = _filter_clause(**filters)
+    with get_conn() as conn:
+        return conn.execute(
+            f"SELECT p.* FROM photos p WHERE {clause} ORDER BY p.capture_time DESC LIMIT ? OFFSET ?",
+            [*params, limit, offset],
+        ).fetchall()
+
+
+def photos_in_places(places: list[str], limit: int = 200, offset: int = 0, oldest_first: bool = False,
+                     **filters) -> list[sqlite3.Row]:
+    """Photos whose place is exactly one of ``places`` and that match the filters, by date."""
+    if not places:
+        return []
+    clause, params = _filter_clause(**filters)
+    marks = ",".join("?" * len(places))
+    order = "ASC" if oldest_first else "DESC"
+    with get_conn() as conn:
+        return conn.execute(
+            f"SELECT p.* FROM photos p WHERE {clause} AND p.place IN ({marks}) "
+            f"ORDER BY p.capture_time {order} LIMIT ? OFFSET ?",
+            [*params, *places, limit, offset],
+        ).fetchall()
+
+
+def photo_uids_in_places(places: list[str], **filters) -> set[str]:
+    """Uids of the photos taken at one of ``places`` that match the filters."""
+    if not places:
+        return set()
+    clause, params = _filter_clause(**filters)
+    marks = ",".join("?" * len(places))
+    with get_conn() as conn:
+        return {r[0] for r in conn.execute(
+            f"SELECT p.uid FROM photos p WHERE {clause} AND p.place IN ({marks})", [*params, *places])}
+
+
+def filtered_photo_uids(**filters) -> set[str]:
+    """Uids matching the filters, to restrict a similarity search to them."""
+    clause, params = _filter_clause(**filters)
+    with get_conn() as conn:
+        return {r[0] for r in conn.execute(f"SELECT p.uid FROM photos p WHERE {clause}", params)}
+
+
 def duplicate_groups(limit: int = 500) -> list[list[sqlite3.Row]]:
     """Photos whose Proton content-hash (sha1) appears more than once.
 
@@ -2585,13 +2946,14 @@ def memories_for_today(month: int, day: int, limit: int = 200) -> list[sqlite3.R
 def photo_anchors(limit: int = 500) -> list[sqlite3.Row]:
     """Group done-with-thumb photos by year-month for the date rail.
 
-    Returns rows (ym, first_ts) where ym is 'YYYY-MM' and first_ts is the
-    largest capture_time in that month (the newest photo of the month).
+    Returns rows (ym, first_ts, n) where ym is 'YYYY-MM', first_ts is the
+    largest capture_time in that month (the newest photo of the month) and n
+    the number of photos in it (the scrubber sizes each month by it).
     """
     with get_conn() as conn:
         return conn.execute(
             "SELECT substr(date(capture_time, 'unixepoch'), 1, 7) AS ym, "
-            "       MAX(capture_time) AS first_ts "
+            "       MAX(capture_time) AS first_ts, COUNT(*) AS n "
             "FROM photos INDEXED BY idx_photos_ym "
             "WHERE status='done' AND thumb_path IS NOT NULL AND thumb_path != '' "
             "  AND capture_time IS NOT NULL "
@@ -3240,3 +3602,39 @@ def favorite_uids(user_id: int, uids: list[str]) -> set[str]:
             ):
                 out.add(r["photo_uid"])
     return out
+
+
+# --- login rate limiter -------------------------------------------------------
+
+def login_limit_get(kind: str, key: str) -> sqlite3.Row | None:
+    with get_conn() as conn:
+        return conn.execute(
+            "SELECT failures, lockout_count, locked_until, first_at FROM login_limits WHERE kind=? AND key=?",
+            (kind, key),
+        ).fetchone()
+
+
+def login_limit_put(kind: str, key: str, failures: int, lockout_count: int,
+                    locked_until: float, first_at: float) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO login_limits (kind, key, failures, lockout_count, locked_until, first_at) "
+            "VALUES (?,?,?,?,?,?) ON CONFLICT(kind, key) DO UPDATE SET failures=excluded.failures, "
+            "lockout_count=excluded.lockout_count, locked_until=excluded.locked_until, first_at=excluded.first_at",
+            (kind, key, failures, lockout_count, locked_until, first_at),
+        )
+
+
+def login_limit_delete(kind: str, key: str) -> None:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM login_limits WHERE kind=? AND key=?", (kind, key))
+
+
+def login_limit_prune(now: float, window_sec: float) -> int:
+    """Drop entries that are neither locked nor inside their failure window."""
+    with get_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM login_limits WHERE locked_until <= ? AND first_at + ? <= ?",
+            (now, window_sec, now),
+        )
+        return cur.rowcount

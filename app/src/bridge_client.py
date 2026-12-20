@@ -150,6 +150,7 @@ class BridgeClient:
             headers=self._headers(),
             timeout=httpx.Timeout(3600.0, connect=30.0),
         ) as r:
+            self._raise_transient(r)
             r.raise_for_status()
             items = self._ndjson_items(r)
         if not isinstance(items, list):
@@ -182,6 +183,7 @@ class BridgeClient:
             headers=self._headers(),
             timeout=httpx.Timeout(3600.0, connect=30.0),
         ) as r:
+            self._raise_transient(r)
             r.raise_for_status()
             for line in r.iter_lines():
                 line = line.strip()

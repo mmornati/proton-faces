@@ -33,12 +33,13 @@ Authentication is via `Authorization: Bearer <token>`. Get a token from `POST /a
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| GET | `/api/photos?limit=200&offset=0` | read | Page of indexed photos (`{photos: [...]}`) |
+| GET | `/api/photos?limit=200&offset=0` | read | Page of indexed photos (`{photos: [...], next_cursor}`) |
+| GET | `/api/photos?limit=200&cursor=<next_cursor>` | read | Next page by keyset cursor (main grid and favorites): fast at any depth, no duplicates when photos arrive meanwhile. `400` on a malformed cursor |
 | GET | `/api/photos?place=Lille` | read | Photos from a place |
 | GET | `/api/photos?before=1716240000` | read | Photos captured before an epoch timestamp |
 | GET | `/api/photos?only_favorites=true` | read | Your favorites |
 | GET | `/api/photos?tag=dog` | read | Photos carrying a tag |
-| GET | `/api/photos?include_archived=false` | read | Hide archived from the grid |
+| GET | `/api/photos?include_archived=true` | read | Include archived photos in the grid (hidden by default) |
 | GET | `/api/photos/archived` | read | Every archived photo |
 | GET | `/api/memories?month=&day=` | read | "On this day" photos (`{month, day, photos}`) |
 | GET | `/api/duplicates?limit=200` | read | Groups by sha1 (`{groups: [...]}`) |
@@ -85,7 +86,10 @@ Authentication is via `Authorization: Bearer <token>`. Get a token from `POST /a
 | GET | `/api/people/{id}/map` | read | Per-person map markers |
 | GET | `/api/people/duplicates?threshold=0.40&limit=50` | read | Suggested merges |
 | POST | `/api/people/{id}/name` | write | Rename (auto-merges if name exists) |
-| POST | `/api/people/{src}/merge` | write | Explicit merge `{target_id}` |
+| POST | `/api/people/{src}/merge` | write | Explicit merge `{target_id}`; returns `undo_id` |
+| GET | `/api/people/merges?limit=20` | read | Merges of the last 30 days that can be undone |
+| POST | `/api/people/merges/{id}/undo` | write | Undo a merge; `409` when it can no longer be undone |
+| POST | `/api/people/{id}/split` | write | Move `{face_ids, name}` to a new person; returns `{new_person_id, moved}` |
 | GET | `/api/faces/unassigned?limit=500` | read | The unassigned queue |
 | GET | `/api/faces/{id}/crop` | bearer or signed URL (binary) | Face-crop JPEG |
 | GET | `/api/faces/{id}/suggest?limit=5` | read | Ranked "who might this be" people (face→person-mean-embedding similarity) |
@@ -96,7 +100,7 @@ Authentication is via `Authorization: Bearer <token>`. Get a token from `POST /a
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| GET | `/api/search?q=dog&limit=100` | read | CLIP text search |
+| GET | `/api/search?q=dog&limit=100&offset=0` | read | CLIP text search, paginated with `offset`; archived and hidden photos are left out. A city of the library in `q` becomes a place filter (`detect_place=false` turns it off) and the response then carries `interpreted: {place, query}`. `sort` is `relevance`, `date_desc` or `date_asc`: the date orders sort the 300 best matches by date |
 | POST | `/api/search/face` (multipart upload) | read | Face search by example |
 
 ## Admin: users

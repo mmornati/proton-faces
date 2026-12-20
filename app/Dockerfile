@@ -10,17 +10,23 @@
 # bump both together. Everything else in requirements*.txt already has
 # cp315 or abi3 wheels, or builds from source (reverse_geocoder).
 
-FROM python:3.14-slim
+# Two stages: the builder compiles wheels (reverse_geocoder's Cython
+# extension needs build-essential) and downloads + verifies the models; the
+# runtime image only receives the virtualenv and /models, so compilers, curl
+# and unzip never ship. The base is pinned by digest (Dependabot bumps it);
+# both stages must use the same one so compiled extensions match the runtime.
+FROM python:3.14-slim@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76 AS builder
 
-# System deps: onnxruntime wheels need libgomp1; build-essential is required to
-# compile reverse_geocoder's Cython extension (insightface's own wheel is pure
-# Python as of >=2.0); curl downloads the baked CLIP models; unzip extracts the
-# pinned buffalo_l release asset. ffmpeg extracts video poster frames + reads
-# durations via ffprobe.
+# onnxruntime wheels need libgomp1 (also for the warm-up run below);
+# build-essential compiles reverse_geocoder; curl downloads the baked CLIP
+# models; unzip extracts the pinned buffalo_l release asset.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        libgomp1 libglib2.0-0 ffmpeg build-essential curl unzip \
+        libgomp1 libglib2.0-0 build-essential curl unzip \
     && rm -rf /var/lib/apt/lists/*
+
+RUN python -m venv /opt/venv
+ENV PATH=/opt/venv/bin:$PATH
 
 WORKDIR /app
 
@@ -67,6 +73,21 @@ _ = txt.run(None, {"input_ids": ids})[0]
 print("clip onnx models baked")
 PY
 
+# Multilingual text encoder for search (French, German, Italian, Spanish… —
+# 50+ languages): sentence-transformers/clip-ViT-B-32-multilingual-v1, a
+# DistilBERT student distilled into the CLIP ViT-B-32 text space, so it reuses
+# the image embeddings above. int8-quantised ONNX export (135 MB; scores match
+# the fp32 export to 3 decimals) + its mean-pool -> 768x512 projection weights.
+# Pinned to commit 58edf8cada9e398793dca955574a48cbb7f18be2; verified against
+# models.sha256. Disable at runtime with SEARCH_MULTILINGUAL=0.
+RUN mkdir -p /models/mclip \
+    && curl -fsSL -o /models/mclip/model.onnx \
+        https://huggingface.co/sentence-transformers/clip-ViT-B-32-multilingual-v1/resolve/58edf8cada9e398793dca955574a48cbb7f18be2/onnx/model_qint8_arm64.onnx \
+    && curl -fsSL -o /models/mclip/tokenizer.json \
+        https://huggingface.co/sentence-transformers/clip-ViT-B-32-multilingual-v1/resolve/58edf8cada9e398793dca955574a48cbb7f18be2/tokenizer.json \
+    && curl -fsSL -o /models/mclip/dense.safetensors \
+        https://huggingface.co/sentence-transformers/clip-ViT-B-32-multilingual-v1/resolve/58edf8cada9e398793dca955574a48cbb7f18be2/2_Dense/model.safetensors
+
 # InsightFace buffalo_l. The upstream `ensure_available` auto-download points at
 # an http://d1gsb2o3ihr2l5.cloudfront.net URL that no longer resolves (DNS
 # failure), and is not checksum-verifiable. Instead we pull the immutable
@@ -88,6 +109,21 @@ RUN cd /models && sha256sum -c /app/models.sha256
 RUN unzip -o /models/insightface/models/buffalo_l.zip -d /models/insightface/models/buffalo_l/ \
     && rm /models/insightface/models/buffalo_l.zip
 
+FROM python:3.14-slim@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76
+
+# Runtime-only system deps: onnxruntime wheels need libgomp1; ffmpeg extracts
+# video poster frames and reads durations via ffprobe.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        libgomp1 libglib2.0-0 ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /opt/venv /opt/venv
+COPY --from=builder /models /models
+ENV PATH=/opt/venv/bin:$PATH
+ENV INSIGHTFACE_HOME=/models/insightface
+
+WORKDIR /app
 COPY src ./src
 WORKDIR /app/src
 

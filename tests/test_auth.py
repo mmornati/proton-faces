@@ -973,3 +973,63 @@ class TestAuthReviewFindings:
             auth.make_signed_token(path)
         store._sign_epoch_cache = (time.time() - 3600, 0)   # too old to trust
         assert not auth.verify_signed_token(path, sig, exp)
+
+
+class TestSharedLoginLimiter:
+    """The limiter state lives in SQLite, so every worker (and a restart) sees it."""
+
+    def _forget_memory(self):
+        auth._login_attempts.clear()
+        auth._ip_attempts.clear()
+
+    def test_lockout_survives_another_worker_or_restart(self, tmp_db):
+        for _ in range(auth._LOGIN_MAX_FAILURES):
+            auth.record_login_failure("10.0.0.1", "victim")
+        self._forget_memory()  # a different worker process, or a restart
+        with pytest.raises(HTTPException) as exc:
+            auth.check_login_rate_limit("10.0.0.1", "victim")
+        assert exc.value.status_code == 429
+
+    def test_failures_accumulate_across_workers(self, tmp_db):
+        for _ in range(auth._LOGIN_MAX_FAILURES - 1):
+            auth.record_login_failure("10.0.0.2", "bob")
+            self._forget_memory()
+        auth.record_login_failure("10.0.0.2", "bob")
+        self._forget_memory()
+        with pytest.raises(HTTPException):
+            auth.check_login_rate_limit("10.0.0.2", "bob")
+
+    def test_success_in_one_worker_resets_the_others(self, tmp_db):
+        auth.record_login_failure("10.0.0.3", "carol")
+        stale = dict(auth._login_attempts)
+        auth.record_login_success("10.0.0.3", "carol")
+        assert store.login_limit_get("pair", "10.0.0.3\ncarol") is None
+        auth._login_attempts.update(stale)  # another worker still holds the old entry
+        auth.check_login_rate_limit("10.0.0.3", "carol")
+        assert ("10.0.0.3", "carol") not in auth._login_attempts
+
+    def test_ip_budget_is_shared(self, tmp_db, monkeypatch):
+        monkeypatch.setattr(auth, "_IP_MAX_FAILURES", 3)
+        for i in range(3):
+            auth.record_login_failure("10.0.0.4", f"user{i}")
+            self._forget_memory()
+        with pytest.raises(HTTPException):
+            auth.check_login_rate_limit("10.0.0.4", "someone-else")
+
+    def test_falls_back_to_memory_without_the_table(self, tmp_db):
+        with store.get_conn() as conn:
+            conn.execute("DROP TABLE login_limits")
+        for _ in range(auth._LOGIN_MAX_FAILURES):
+            auth.record_login_failure("10.0.0.5", "dave")
+        with pytest.raises(HTTPException):
+            auth.check_login_rate_limit("10.0.0.5", "dave")
+
+    def test_prune_drops_only_stale_rows(self, tmp_db):
+        now = time.time()
+        store.login_limit_put("pair", "old", 1, 0, 0.0, now - 10_000)
+        store.login_limit_put("pair", "locked", 0, 1, now + 600, now - 10_000)
+        store.login_limit_put("pair", "fresh", 1, 0, 0.0, now)
+        assert store.login_limit_prune(now, 900) == 1
+        assert store.login_limit_get("pair", "old") is None
+        assert store.login_limit_get("pair", "locked") is not None
+        assert store.login_limit_get("pair", "fresh") is not None

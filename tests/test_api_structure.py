@@ -75,6 +75,10 @@ EXPECTED_ROUTES = {
     ("GET", "/api/photos"),
     ("GET", "/api/photos/anchors"),
     ("GET", "/api/photos/archived"),
+    ("POST", "/api/photos/bulk"),
+    ("GET", "/api/people/merges"),
+    ("POST", "/api/people/merges/{merge_id}/undo"),
+    ("POST", "/api/people/{person_id}/split"),
     ("GET", "/api/photos/{uid}"),
     ("GET", "/api/photos/{uid}/faces"),
     ("GET", "/api/photos/{uid}/full"),
@@ -155,8 +159,7 @@ def test_metadata_panel_escapes_values():
     filename, controllable by whoever shared the photo)."""
     from pathlib import Path
 
-    html = Path(__file__).resolve().parent.parent / "app" / "src" / "static" / "index.html"
-    src = html.read_text()
+    src = (Path(__file__).resolve().parent.parent / "app" / "src" / "static" / "app.js").read_text()
     assert '<td class="v">${v}</td>' not in src
     assert '<td class="v">${html ? v : escv(v)}</td>' in src
 
@@ -166,7 +169,10 @@ def _spa_sources():
     from pathlib import Path
 
     static = Path(__file__).resolve().parent.parent / "app" / "src" / "static"
-    return (static / "index.html").read_text(), (static / "sw.js").read_text()
+    # The markup and the application script are grepped together: most
+    # assertions are about behaviour, wherever it lives.
+    spa = (static / "index.html").read_text() + "\n" + (static / "app.js").read_text()
+    return spa, (static / "sw.js").read_text()
 
 
 def test_spa_refresh_shares_parsed_body_not_response():
@@ -193,7 +199,7 @@ def test_service_worker_never_caches_failed_shell():
     _, sw = _spa_sources()
     # Only a real 200 for the app's own entry point may become the shell.
     assert 'if (resp.ok && resp.type === "basic" && url.pathname === "/")' in sw
-    assert 'const VERSION = "pf-shell-v8"' in sw
+    assert 'const VERSION = "pf-shell-v11"' in sw
 
 
 def test_service_worker_thumb_cache_is_bounded_and_signed_only():
@@ -257,8 +263,40 @@ def test_service_worker_is_network_first_for_static_assets():
 
 
 def test_grid_month_headings_are_escaped_and_skip_ranked_results():
-    """Month headings only make sense for time-ordered lists; search results
-    carry a score and must not get them."""
+    """Month headings only make sense for time-ordered lists: ranked search
+    results carry a score and get none, unless the search is sorted by date."""
     html, _ = _spa_sources()
-    assert 'if (p.score === undefined && p.capture_time)' in html
-    assert '<h3 class="monthsep">${esc(_MONTH_FMT.format(d))}</h3>' in html
+    assert 'if ((p.score == null || _searchByDate()) && p.capture_time)' in html
+    assert 'const label = esc(_MONTH_FMT.format(d));' in html
+    assert 'aria-haspopup="dialog" title="Jump to another month">${label}<svg' in html
+    assert 'data-ym="${ym}">${label}</h3>' in html
+
+
+def test_french_ui_layer_is_loaded_cached_and_switchable():
+    """The translation layer loads before the SPA script, is part of the
+    offline shell, and the account menu offers the language switch."""
+    html, sw = _spa_sources()
+    static = __import__("pathlib").Path(__file__).resolve().parent.parent / "app" / "src" / "static"
+    i18n = (static / "i18n.js").read_text()
+    assert html.index('<script src="i18n.js"></script>') < html.index('<script src="app.js"></script>')
+    assert '"./i18n.js"' in sw
+    assert 'id="um-lang"' in html and "pfI18n.setLang" in html
+    assert 'localStorage.getItem("pf.lang")' in i18n
+    assert "MutationObserver" in i18n and '"data-noi18n"' in i18n
+
+
+def test_spa_has_no_inline_scripts_or_handlers():
+    """script-src is 'self' only (no 'unsafe-inline'): an inline <script> block
+    or an on*= attribute would be blocked by the browser and break the UI."""
+    import re
+    from pathlib import Path
+
+    static = Path(__file__).resolve().parent.parent / "app" / "src" / "static"
+    html = (static / "index.html").read_text()
+    assert re.findall(r"<script(?![^>]*\bsrc=)[^>]*>", html) == []
+    for name in ("index.html", "app.js", "i18n.js"):
+        src = (static / name).read_text()
+        assert re.findall(r"<[a-zA-Z][^>]*\son[a-z]+\s*=", src) == [], name
+        assert "javascript:" not in src, name
+    for asset in ("./app.js", "./theme-init.js", "./i18n.js"):
+        assert f'"{asset}"' in (static / "sw.js").read_text()

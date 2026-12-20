@@ -521,7 +521,14 @@ Why each directive is set the way it is:
 
 ### Tightening `'unsafe-inline'`
 
-A future PR should:
+**Done in the app (v1.6.0):** the inline code now lives in `static/app.js`,
+`static/theme-init.js` and `static/i18n.js`, and the app's own header
+(`app/src/security_headers.py`) sends `script-src 'self'` with no
+`'unsafe-inline'`; `tests/test_api_structure.py::test_spa_has_no_inline_scripts_or_handlers`
+keeps it that way. The Traefik `pf-security` middleware above lives outside the
+repository: drop `'unsafe-inline'` (and the stale jsdelivr origin) from its
+`script-src` as well, since a browser enforces every CSP it receives. The
+original plan, kept for reference:
 
 1. Extract the inline `<script>` block to a separate `app.js` file
    served by FastAPI's StaticFiles. The script tag becomes

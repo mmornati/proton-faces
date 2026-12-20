@@ -80,6 +80,7 @@ def _reset_module_state():
     auth._signing_secret.__dict__.pop("_ephemeral", None)
     auth._login_attempts = {}
     auth._ip_attempts = {}
+    auth._shared_pruned_at = 0.0
     auth._reauth_attempts = {}
     cluster._person_means = None
     cluster._person_means_stack = None
@@ -92,6 +93,7 @@ def _reset_module_state():
 
         indexer._sidcar_seen_generation = None
         indexer._last_work_ts = 0.0
+        indexer._clip_backfill_failed.clear()
     except ImportError:
         pass
     bridge_client._async_client = None
@@ -104,6 +106,9 @@ def _reset_module_state():
         clip._sess_vision = None
         clip._sess_text = None
         clip._tokenizer = None
+        clip._sess_mtext = None
+        clip._mtokenizer = None
+        clip._mproj = None
     except ImportError:
         pass
     try:
@@ -118,6 +123,8 @@ def _reset_module_state():
         api_state._people_cache.clear()
         api._stats_cache = None
         api._clip_cache = None
+        import api_common
+        api_common._city_index_cache = None
         api._bridge_health_cache = None
         api._indexer_proxy_cache = None
         api._indexer_proxy_client = None

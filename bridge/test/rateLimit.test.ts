@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { RateLimitQueueFullError, TokenBucket, createHttpRateLimiter, createRateLimiter, extractRetryAfter, noteRetryAfterIfPresent } from '../src/rateLimit';
+import { RateLimitQueueFullError, TokenBucket, UPSTREAM_UNAVAILABLE_RETRY_AFTER_S, createHttpRateLimiter, createRateLimiter, extractRetryAfter, noteRetryAfterIfPresent, upstreamUnavailableRetryAfter } from '../src/rateLimit';
 
 describe('TokenBucket', () => {
     test('rate <= 0 disables the bucket', () => {
@@ -345,5 +345,30 @@ describe('TokenBucket fairness and close', () => {
         b.close('shutting down');
         await expect(parked).rejects.toThrow('shutting down');
         await expect(b.acquire()).rejects.toThrow('rate limiter closed');
+    });
+});
+
+describe('upstreamUnavailableRetryAfter', () => {
+    const named = (name: string, extra: Record<string, unknown> = {}) => Object.assign(new Error('x'), { name, ...extra });
+
+    test('Proton outages map to a retry delay', () => {
+        expect(upstreamUnavailableRetryAfter(named('ServerError'))).toBe(UPSTREAM_UNAVAILABLE_RETRY_AFTER_S);
+        expect(upstreamUnavailableRetryAfter(named('RateLimitedError'))).toBe(UPSTREAM_UNAVAILABLE_RETRY_AFTER_S);
+        expect(upstreamUnavailableRetryAfter(named('ConnectionError'))).toBe(UPSTREAM_UNAVAILABLE_RETRY_AFTER_S);
+        expect(upstreamUnavailableRetryAfter(named('APIHTTPError', { statusCode: 503 }))).toBe(UPSTREAM_UNAVAILABLE_RETRY_AFTER_S);
+    });
+
+    test('client-side and API-code errors are not outages', () => {
+        expect(upstreamUnavailableRetryAfter(named('APIHTTPError', { statusCode: 404 }))).toBeNull();
+        expect(upstreamUnavailableRetryAfter(named('APICodeError', { code: 2501 }))).toBeNull();
+        expect(upstreamUnavailableRetryAfter(named('ValidationError'))).toBeNull();
+        expect(upstreamUnavailableRetryAfter(new Error('boom'))).toBeNull();
+        expect(upstreamUnavailableRetryAfter(null)).toBeNull();
+        expect(upstreamUnavailableRetryAfter('string')).toBeNull();
+    });
+
+    test('follows the cause chain', () => {
+        const wrapped = Object.assign(new Error('wrap'), { cause: named('ServerError') });
+        expect(upstreamUnavailableRetryAfter(wrapped)).toBe(UPSTREAM_UNAVAILABLE_RETRY_AFTER_S);
     });
 });

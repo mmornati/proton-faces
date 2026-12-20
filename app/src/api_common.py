@@ -574,29 +574,116 @@ def _get_clip_matrix() -> tuple[list[str], np.ndarray]:
         return uids, X
 
 
-def _semantic_search(vec: np.ndarray, limit: int, user_id: int) -> dict:
-    limit = _clamp_search_limit(limit)
-    uids, X = _get_clip_matrix()
-    if X.size == 0:
-        return {"results": [], "total": 0}
-    sims = X @ vec
-    idx = _topk_indices(sims, limit)
-    photo_uids = [uids[i] for i in idx]
-    photos = api.get_photos_batch(photo_uids)
-    fav_set = api.favorite_uids(user_id, photo_uids)
-    face_counts = api.face_counts_for_photos(photo_uids)
+def _row_flag(row, name: str):
+    try:
+        return row[name]
+    except (KeyError, IndexError):
+        return None
+
+
+def _is_visible(row) -> bool:
+    """Whether a photo belongs in default search results (not archived/hidden/deleted)."""
+    return not (_row_flag(row, "archived") or _row_flag(row, "hidden") or _row_flag(row, "status") == "deleted")
+
+
+def _ranked_visible(scores: np.ndarray, uids: list, limit: int, offset: int = 0) -> list:
+    """Best-scoring visible photos, deduplicated by uid, as (uid, score, row) for one page.
+
+    Ranks a top-k window and widens it until it holds `offset + limit` visible
+    photos (or covers every row), so archived / hidden / deleted photos never
+    take a result slot.
+    """
+    n = scores.shape[0]
+    want = offset + limit
+    k = min(n, max(want * _FACE_DEDUPE_SLACK, 64))
+    while True:
+        order = _topk_indices(scores, k)
+        seen: set = set()
+        cand: list = []
+        for i in order:
+            uid = uids[i]
+            if uid in seen:
+                continue
+            seen.add(uid)
+            cand.append((uid, float(scores[i])))
+        photos = api.get_photos_batch([u for u, _ in cand])
+        visible = [(u, s, photos[u]) for u, s in cand if u in photos and _is_visible(photos[u])]
+        if len(visible) >= want or k >= n:
+            return visible[offset:want]
+        k = min(n, k * 2)
+
+
+def _search_results(ranked: list, user_id: int) -> dict:
+    page_uids = [u for u, _, _ in ranked]
+    fav_set = api.favorite_uids(user_id, page_uids)
+    face_counts = api.face_counts_for_photos(page_uids)
     results = []
-    for i in idx:
-        uid = uids[i]
-        photo = photos.get(uid)
-        if photo is None:
-            continue
+    for uid, score, photo in ranked:
         d = _row_to_dict(photo)
         d["favorited_by_me"] = uid in fav_set
         d["face_count"] = face_counts.get(uid, 0)
-        d["score"] = float(sims[i])
+        d["score"] = score
         results.append(d)
     return {"results": results, "total": len(results)}
+
+
+def _photo_filters(person, place, tag, date_from, date_to, only_favorites, user_id,
+                   include_archived: bool = False) -> dict:
+    """Keyword arguments for store.filtered_photos / filtered_photo_uids."""
+    return {
+        "person_ids": list(person or []), "place": place or None, "tag": tag or None,
+        "date_from": date_from, "date_to": date_to, "only_favorites": bool(only_favorites),
+        "user_id": user_id, "include_archived": include_archived,
+    }
+
+
+SEARCH_SORTS = ("relevance", "date_desc", "date_asc")
+# A date-sorted search orders the best matches by date: this many of them, so the
+# date order is not filled with photos that only share the query's colours.
+SEARCH_DATE_SORT_POOL = 300
+
+
+def _by_date(ranked: list, sort: str) -> list:
+    return sorted(ranked, key=lambda r: _row_flag(r[2], "capture_time") or 0, reverse=(sort == "date_desc"))
+
+
+def _semantic_search(vec: np.ndarray, limit: int, user_id: int, offset: int = 0,
+                     allowed: set | None = None, sort: str = "relevance") -> dict:
+    """CLIP text search; `allowed` restricts the ranking to those uids (filters)."""
+    limit = _clamp_search_limit(limit)
+    offset = _clamp_offset(offset)
+    uids, X = _get_clip_matrix()
+    if X.size == 0:
+        return {"results": [], "total": 0}
+    scores = X @ vec
+    if allowed is not None:
+        if not allowed:
+            return {"results": [], "total": 0}
+        mask = np.fromiter((u in allowed for u in uids), dtype=bool, count=len(uids))
+        idx = np.flatnonzero(mask)
+        scores, uids = scores[idx], [uids[i] for i in idx]
+    if sort in ("date_desc", "date_asc"):
+        pool = _by_date(_ranked_visible(scores, uids, SEARCH_DATE_SORT_POOL), sort)
+        return _search_results(pool[offset:offset + limit], user_id)
+    return _search_results(_ranked_visible(scores, uids, limit, offset), user_id)
+
+
+_CITY_INDEX_TTL = 300.0
+_city_index_cache: tuple[float, dict] | None = None
+
+
+def _city_index() -> dict:
+    """Cities of the library for query parsing, rebuilt every few minutes."""
+    global _city_index_cache
+    import search_query
+
+    now = time.time()
+    if _city_index_cache is not None and now - _city_index_cache[0] < _CITY_INDEX_TTL:
+        return _city_index_cache[1]
+    rows = store.place_stats(limit=100_000)
+    index = search_query.build_city_index([(r["place"], r["photo_count"]) for r in rows])
+    _city_index_cache = (now, index)
+    return index
 
 
 def _face_similarity(emb: np.ndarray, limit: int, user_id: int) -> dict:
@@ -605,48 +692,7 @@ def _face_similarity(emb: np.ndarray, limit: int, user_id: int) -> dict:
     mat = data["mat"]
     if mat.shape[0] == 0:
         return {"results": [], "total": 0}
-    uids = data["photo_uids"]
-    scores = mat @ emb
-    n = scores.shape[0]
-    order = _topk_indices(scores, min(limit * _FACE_DEDUPE_SLACK, n))
-    seen: set = set()
-    top_uids: list = []
-    top_scores: list = []
-    for i in order:
-        uid = uids[i]
-        if uid in seen:
-            continue
-        seen.add(uid)
-        top_uids.append(uid)
-        top_scores.append(float(scores[i]))
-        if len(top_uids) >= limit:
-            break
-    if len(order) < n and len(top_uids) < limit:
-        rest = np.setdiff1d(np.arange(n), order)
-        rest = rest[np.argsort(-scores[rest])]
-        for i in rest:
-            if len(top_uids) >= limit:
-                break
-            uid = uids[i]
-            if uid in seen:
-                continue
-            seen.add(uid)
-            top_uids.append(uid)
-            top_scores.append(float(scores[i]))
-    photos = api.get_photos_batch(top_uids)
-    fav_set = api.favorite_uids(user_id, top_uids)
-    face_counts = api.face_counts_for_photos(top_uids)
-    results = []
-    for uid, score in zip(top_uids, top_scores):
-        photo = photos.get(uid)
-        if photo is None:
-            continue
-        d = _row_to_dict(photo)
-        d["favorited_by_me"] = uid in fav_set
-        d["face_count"] = face_counts.get(uid, 0)
-        d["score"] = score
-        results.append(d)
-    return {"results": results, "total": len(results)}
+    return _search_results(_ranked_visible(mat @ emb, data["photo_uids"], limit), user_id)
 
 
 # --- Admin user-row serializer --------------------------------------------
@@ -1077,7 +1123,7 @@ def _anchors_payload() -> dict:
             label = _dt.datetime.strptime(ym, "%Y-%m").strftime("%b %Y")
         except Exception:
             label = ym
-        anchors.append({"ym": ym, "label": label, "first_ts": r["first_ts"]})
+        anchors.append({"ym": ym, "label": label, "first_ts": r["first_ts"], "n": r["n"]})
     payload = {"anchors": anchors}
     api._anchors_cache = (now, payload)
     return payload

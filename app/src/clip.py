@@ -6,9 +6,18 @@ per-photo CLIP embeddings stored in the clips table.
 Runs OpenAI CLIP ViT-B-32 through ONNX Runtime (no PyTorch dependency).
 Models: Xenova/clip-vit-base-patch32 export (vision_model.onnx +
 text_model.onnx + tokenizer.json), baked into the image at /models/clip.
+
+Text queries go through the multilingual student model
+sentence-transformers/clip-ViT-B-32-multilingual-v1 when it is present in
+/models/mclip (DistilBERT ONNX + mean pooling + a 768->512 projection). It was
+distilled into the same embedding space as the CLIP ViT-B-32 text encoder, so
+"un chien sur la plage" lands next to "a dog on the beach" and the stored image
+embeddings need no re-indexing. Set SEARCH_MULTILINGUAL=0 to use the English
+CLIP text encoder instead; it is also the fallback when the files are missing.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
@@ -34,10 +43,51 @@ _lock = threading.Lock()
 _sess_vision = None
 _sess_text = None
 _tokenizer = None
+_sess_mtext = None
+_mtokenizer = None
+_mproj = None  # (512, 768) projection of the multilingual student
+
+_MSEQ = 128  # multilingual tokenizer truncation (queries are short)
+_MCLIP_FILES = ("model.onnx", "tokenizer.json", "dense.safetensors")
 
 
 def _model_dir():
     return settings.models_dir / "clip"
+
+
+def _mclip_dir():
+    return settings.models_dir / "mclip"
+
+
+def multilingual_enabled() -> bool:
+    """True when text queries should use the multilingual encoder.
+
+    On by default (SEARCH_MULTILINGUAL=1) whenever its files are present, so a
+    dev setup without them keeps working on the English encoder.
+    """
+    if os.environ.get("SEARCH_MULTILINGUAL", "1").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    d = _mclip_dir()
+    return all((d / f).is_file() for f in _MCLIP_FILES)
+
+
+def _read_safetensors_matrix(path) -> np.ndarray:
+    """Read the single float32 tensor of a safetensors file without the library.
+
+    Format: 8-byte little-endian header length, a JSON header, then raw data.
+    """
+    with open(path, "rb") as fh:
+        n = int.from_bytes(fh.read(8), "little")
+        header = json.loads(fh.read(n))
+        data = fh.read()
+    tensors = {k: v for k, v in header.items() if k != "__metadata__"}
+    if len(tensors) != 1:
+        raise ValueError(f"expected one tensor in {path}, found {len(tensors)}")
+    (meta,) = tensors.values()
+    if meta["dtype"] != "F32":
+        raise ValueError(f"unsupported dtype {meta['dtype']} in {path}")
+    start, end = meta["data_offsets"]
+    return np.frombuffer(data[start:end], dtype="<f4").reshape(meta["shape"]).astype(np.float32)
 
 
 def _session_options(ort, threads: int | None = None):
@@ -112,18 +162,63 @@ def _load_text():
         return _sess_text, _tokenizer
 
 
+def _load_mtext():
+    """The multilingual text encoder: ONNX session, tokenizer, projection."""
+    global _sess_mtext, _mtokenizer, _mproj
+    if _sess_mtext is not None:
+        return _sess_mtext, _mtokenizer, _mproj
+    with _lock:
+        if _sess_mtext is not None:
+            return _sess_mtext, _mtokenizer, _mproj
+        start = time.perf_counter()
+        import onnxruntime as ort
+        from tokenizers import Tokenizer
+
+        d = _mclip_dir()
+        tokenizer = Tokenizer.from_file(str(d / "tokenizer.json"))
+        tokenizer.enable_truncation(max_length=_MSEQ)
+        tokenizer.no_padding()
+        proj = _read_safetensors_matrix(d / "dense.safetensors")
+        sess = ort.InferenceSession(
+            str(d / "model.onnx"),
+            sess_options=_session_options(ort),
+            providers=["CPUExecutionProvider"],
+        )
+        _mtokenizer, _mproj, _sess_mtext = tokenizer, proj, sess
+        telemetry.record_model_load("clip_text_multilingual", time.perf_counter() - start)
+        log.info("multilingual CLIP text encoder loaded")
+        return _sess_mtext, _mtokenizer, _mproj
+
+
+def _embed_text_multilingual(text: str) -> np.ndarray:
+    sess, tokenizer, proj = _load_mtext()
+    enc = tokenizer.encode(text)
+    ids = np.array([enc.ids], dtype=np.int64)
+    mask = np.array([enc.attention_mask], dtype=np.int64)
+    feed = {"input_ids": ids, "attention_mask": mask}
+    names = {i.name for i in sess.get_inputs()}
+    hidden = sess.run(None, {k: v for k, v in feed.items() if k in names})[0]  # (1, T, 768)
+    m = mask[..., None].astype(np.float32)
+    pooled = (hidden * m).sum(axis=1) / np.maximum(m.sum(axis=1), 1e-9)  # mean pooling
+    out = pooled @ proj.T  # (1, 512), same space as CLIP text_embeds
+    return _l2norm(out).astype(np.float32)[0]
+
+
 def unload() -> bool:
     """Drop the loaded sessions so their memory can be returned. True if any was loaded.
 
     A call already running on another thread keeps its own reference to the
     session and finishes normally; the next call reloads.
     """
-    global _sess_vision, _sess_text, _tokenizer
+    global _sess_vision, _sess_text, _tokenizer, _sess_mtext, _mtokenizer, _mproj
     with _lock:
-        loaded = _sess_vision is not None or _sess_text is not None
+        loaded = _sess_vision is not None or _sess_text is not None or _sess_mtext is not None
         _sess_vision = None
         _sess_text = None
         _tokenizer = None
+        _sess_mtext = None
+        _mtokenizer = None
+        _mproj = None
     return loaded
 
 
@@ -135,6 +230,10 @@ def warm_up_text() -> None:
     per worker process at startup; failures propagate to the caller (the
     app logs + continues, keeping the lazy path as fallback).
     """
+    if multilingual_enabled():
+        _embed_text_multilingual("a beach")
+        log.info("CLIP warm-up done (multilingual text)")
+        return
     sess_text, tokenizer = _load_text()
     input_ids = np.asarray([tokenizer.encode("a beach").ids], dtype=np.int64)
     sess_text.run(None, {"input_ids": input_ids})
@@ -197,7 +296,12 @@ def embed_pil(img: Image.Image) -> np.ndarray | None:
 
 
 def embed_text(text: str) -> np.ndarray:
-    """Embed a free-text query into a normalized 512-d CLIP vector."""
+    """Embed a free-text query into a normalized 512-d CLIP vector.
+
+    Any language when the multilingual encoder is installed, English otherwise.
+    """
+    if multilingual_enabled():
+        return _embed_text_multilingual(text)
     sess, tokenizer = _load_text()
     ids = tokenizer.encode(text).ids
     input_ids = np.array([ids], dtype=np.int64)

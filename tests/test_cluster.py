@@ -142,7 +142,7 @@ class TestCosineEuclideanEquivalence:
 
     def test_identical_labels_between_metrics(self):
         X = self._faces()
-        kw = dict(min_cluster_size=3, min_samples=2)
+        kw = dict(min_cluster_size=3, min_samples=2, copy=False)
         cosine = HDBSCAN(**kw, metric="cosine").fit_predict(X)
         euclidean = HDBSCAN(**kw, metric="euclidean").fit_predict(X)
         # identical partitions (label-permutation invariant)
@@ -153,7 +153,7 @@ class TestCosineEuclideanEquivalence:
     def test_identical_labels_over_sigma_range(self):
         for sigma in (0.05, 0.1, 0.2):
             X = self._faces(sigma=sigma)
-            kw = dict(min_cluster_size=3, min_samples=2)
+            kw = dict(min_cluster_size=3, min_samples=2, copy=False)
             cosine = HDBSCAN(**kw, metric="cosine").fit_predict(X)
             euclidean = HDBSCAN(**kw, metric="euclidean").fit_predict(X)
             assert adjusted_rand_score(cosine, euclidean) == 1.0

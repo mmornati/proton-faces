@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import logging
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
 import api  # noqa: E402  (intentional: see api_common docstring)
 from auth import CurrentUser, require_role, require_user
@@ -19,8 +19,13 @@ from store import (
     count_places,
     done_photos,
     favorite_photo,
+    filtered_photos,
     get_photo,
+    get_photos_batch,
+    get_tags,
     map_markers,
+    parse_photo_cursor,
+    photo_cursor,
     photos_by_tag,
     place_stats,
     search_photos_by_place,
@@ -44,20 +49,43 @@ FULL_URL_TTL_SEC = 3600
 @router.get("/api/photos")
 def api_photos(limit: int = 200, offset: int = 0, place: str | None = None,
                before: int | None = None, only_favorites: bool = False,
-               include_archived: bool = True, tag: str | None = None,
+               include_archived: bool = False, tag: str | None = None,
+               after: int | None = None,
+               person: list[int] | None = Query(None), date_from: int | None = None,
+               date_to: int | None = None, cursor: str | None = None,
                user: CurrentUser = Depends(require_user)):
-    """List photos with optional filters."""
+    """List photos with optional filters.
+
+    The default (unfiltered or favorites) grid also returns ``next_cursor``;
+    pass it back as ``cursor`` for the next page instead of ``offset``.
+
+    ``person`` (repeatable: photos with all of them), ``date_from`` /
+    ``date_to`` (epoch seconds), ``place``, ``tag`` and ``only_favorites``
+    combine; a single tag / place / favorites filter keeps its dedicated,
+    index-tuned query.
+    """
     limit = api._clamp_limit(limit)
     offset = api._clamp_offset(offset)
-    if tag:
+    simple = sum(bool(x) for x in (tag, place, only_favorites))
+    if person or date_from is not None or date_to is not None or simple > 1:
+        rows = filtered_photos(limit=limit, offset=offset, **api._photo_filters(
+            person, place, tag, date_from, date_to, only_favorites, user.id, include_archived))
+    elif tag:
         rows = photos_by_tag(tag, limit=limit, offset=offset)
     elif place:
         rows = search_photos_by_place(place, limit=limit, offset=offset)
     else:
+        keyset = parse_photo_cursor(cursor) if cursor and after is None else None
+        if cursor and after is None and keyset is None:
+            raise HTTPException(400, "invalid cursor")
         rows = done_photos(limit=limit, offset=offset, before=before,
                             only_favorites=only_favorites,
                             include_archived=include_archived,
-                            user_id=user.id)
+                            user_id=user.id, after=after, cursor=keyset)
+        out = {"photos": api._user_photos(user.id, rows)}
+        if after is None:
+            out["next_cursor"] = photo_cursor(rows[-1]) if len(rows) == limit else None
+        return out
     return {"photos": api._user_photos(user.id, rows)}
 
 
@@ -134,6 +162,50 @@ def api_patch_photo(uid: str, body: dict = Body(...),
         api._invalidate_photo_dups_cache()
     row = get_photo(uid)
     return api._single_user_photo(user.id, row)
+
+
+BULK_MAX_UIDS = 500
+
+
+@router.post("/api/photos/bulk")
+def api_bulk_photos(body: dict = Body(...),
+                     user: CurrentUser = Depends(require_role("write"))):
+    """Apply the same change to many photos at once (grid multi-select).
+
+    Body: ``{"uids": [...], "favorited"?: bool, "archived"?: bool,
+    "add_tags"?: [str], "remove_tags"?: [str]}``. Unknown uids are skipped
+    and counted in ``missing``.
+    """
+    uids = body.get("uids")
+    if not isinstance(uids, list) or not uids or not all(isinstance(u, str) for u in uids):
+        raise HTTPException(400, "uids must be a non-empty list of strings")
+    if len(uids) > BULK_MAX_UIDS:
+        raise HTTPException(400, f"at most {BULK_MAX_UIDS} uids per request")
+    add_tags = body.get("add_tags") or []
+    remove_tags = body.get("remove_tags") or []
+    if not isinstance(add_tags, list) or not isinstance(remove_tags, list):
+        raise HTTPException(400, "add_tags / remove_tags must be lists of strings")
+    if not any(k in body for k in ("favorited", "archived")) and not add_tags and not remove_tags:
+        raise HTTPException(400, "nothing to change")
+    remove = {t.strip().lower() for t in remove_tags if isinstance(t, str)}
+    uids = list(dict.fromkeys(uids))
+    present = get_photos_batch(uids)
+    updated = 0
+    for uid in uids:
+        if uid not in present:
+            continue
+        if "favorited" in body:
+            if bool(body["favorited"]):
+                favorite_photo(user.id, uid)
+            else:
+                unfavorite_photo(user.id, uid)
+        if "archived" in body:
+            set_archived(uid, bool(body["archived"]))
+        if add_tags or remove:
+            tags = [t for t in get_tags(uid) if t not in remove] + list(add_tags)
+            set_tags(uid, tags)
+        updated += 1
+    return {"updated": updated, "missing": len(uids) - updated}
 
 
 @router.put("/api/photos/{uid}/tags")
