@@ -727,7 +727,8 @@ class TestSecurityHeaders:
         r = client.get("/")
         csp = r.headers["content-security-policy"]
         assert "default-src 'self'" in csp
-        assert "script-src 'self' 'unsafe-inline'" in csp
+        assert "script-src 'self';" in csp
+        assert "'unsafe-inline'" not in csp.split("script-src", 1)[1].split(";", 1)[0]
         assert "frame-ancestors 'none'" in csp
         assert r.headers["x-content-type-options"] == "nosniff"
         assert r.headers["x-frame-options"] == "DENY"

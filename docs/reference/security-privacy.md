@@ -105,12 +105,13 @@ The app ships a `SecurityHeadersMiddleware` (`app/src/security_headers.py`) that
 defense-in-depth headers to **every** response (HTML, JSON and binary alike):
 
 - `Content-Security-Policy` — `default-src 'self'`, with `img-src` allowing `data:`/`blob:`
-  and OSM tiles, `media-src` allowing `blob:`, `script-src`/`style-src` allowing
-  `'unsafe-inline'` (the SPA is one inline-script file), `connect-src 'self'`,
-  `object-src 'none'`, `base-uri 'self'`, `form-action 'self'` and
-  `frame-ancestors 'none'`. Leaflet is vendored under `static/vendor`, so no CDN
-  origin is allow-listed. Tightening `script-src` to a nonce or external file is a
-  follow-up.
+  and OSM tiles, `media-src` allowing `blob:`, `script-src 'self'` (no
+  `'unsafe-inline'`: the SPA's code lives in `static/*.js`, so an injected `<script>` or
+  `on*=` attribute cannot run), `style-src 'self' 'unsafe-inline'` (inline `style=""`
+  attributes), `connect-src 'self'`, `object-src 'none'`, `base-uri 'self'`,
+  `form-action 'self'` and `frame-ancestors 'none'`. Leaflet is vendored under
+  `static/vendor`, so no CDN origin is allow-listed. If your reverse proxy sets its own
+  CSP, drop `'unsafe-inline'` from its `script-src` too: browsers enforce both.
 - `X-Content-Type-Options: nosniff` — no MIME sniffing.
 - `X-Frame-Options: DENY` — clickjacking protection (belt-and-braces with `frame-ancestors`).
 - `Referrer-Policy: no-referrer` — no referrer leakage anywhere.

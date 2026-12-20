@@ -38,6 +38,7 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 
 ### Changed
 
+- **Strict script CSP** — the SPA's JavaScript moved out of `index.html` into `static/app.js` (plus `theme-init.js`), so the `Content-Security-Policy` now sends `script-src 'self'` without `'unsafe-inline'`: injected inline scripts and `on*=` handlers can no longer run. If your reverse proxy adds its own CSP, remove `'unsafe-inline'` from its `script-src` too.
 - **Cursor pagination for the photo grid** — `/api/photos` returns `next_cursor` and accepts `cursor` (keyset on capture time + uid), so scrolling deep into a large library no longer slows down, and archiving photos from a selection no longer makes the next page skip some.
 - **E2E smoke test in CI** — `scripts/e2e_smoke.py` starts a real server on a seeded database and drives the SPA with Playwright (desktop in English, phone in French).
 - **Login limiter shared across workers and restarts** — failure counters and lockouts are stored in SQLite instead of per-worker memory, so `UVICORN_WORKERS=N` no longer multiplies an attacker's budget by N and restarting the app no longer clears a lockout.
