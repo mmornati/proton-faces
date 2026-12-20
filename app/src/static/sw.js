@@ -11,7 +11,7 @@
  *  - Every other /api/* request and /full,/cover,/crop go straight to the
  *    network, untouched.
  */
-const VERSION = "pf-shell-v9";
+const VERSION = "pf-shell-v10";
 const THUMB_CACHE = "pf-thumbs-v1";
 const THUMB_CACHE_MAX = 4000;
 const THUMB_PATH = /^\/api\/photos\/[A-Za-z0-9_=~-]{1,512}\/thumb$/;
@@ -24,6 +24,8 @@ const SHELL_ASSETS = [
   "./css/tokens.css",
   "./css/app.css",
   "./css/design-system.css",
+  "./theme-init.js",
+  "./app.js",
   "./qrcode.js",
   "./i18n.js",
   "./vendor/leaflet/leaflet.js",

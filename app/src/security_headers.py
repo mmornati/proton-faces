@@ -5,9 +5,9 @@ protection (X-Frame-Options + frame-ancestors), MIME-sniffing prevention
 (X-Content-Type-Options), referrer-leakage control (Referrer-Policy), a
 restrictive Permissions-Policy, and HSTS when the deployment declares TLS.
 
-The CSP is deliberately pragmatic: the SPA ships as one index.html with
-inline <script>/<style> blocks, so script-src/style-src need 'unsafe-inline'.
-Tightening script-src to a nonce or an external file is a follow-up (issue #47).
+Scripts: the SPA's code lives in static/*.js files, so script-src is 'self'
+only — an injected <script> block or on*= attribute cannot run (issue #47).
+style-src keeps 'unsafe-inline' for the style="" attributes in the markup.
 Leaflet is vendored (static/vendor), so no CDN origin is allow-listed; map
 tiles come from OpenStreetMap and are the only external origin.
 """
@@ -21,7 +21,7 @@ _CSP = (
     "img-src 'self' data: blob: https://*.tile.openstreetmap.org; "
     "media-src 'self' blob:; "
     "style-src 'self' 'unsafe-inline'; "
-    "script-src 'self' 'unsafe-inline'; "
+    "script-src 'self'; "
     "connect-src 'self'; "
     "object-src 'none'; "
     "base-uri 'self'; "

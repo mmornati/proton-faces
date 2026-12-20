@@ -12,7 +12,7 @@
 | Path | What lives here | Build / run command |
 |---|---|---|
 | `app/src/` | Python FastAPI app, indexer, store, auth, demo bridge | `python main.py` (serves uvicorn) or `python indexer_main.py` (worker) |
-| `app/src/static/` | Vanilla-JS single-page app — **one** `index.html`, no bundler | Served as a static file by the FastAPI app |
+| `app/src/static/` | Vanilla-JS single-page app — `index.html` (markup) + `app.js` (code) + `i18n.js` (French UI) + `theme-init.js`, no bundler. CSP is `script-src 'self'`: **no inline `<script>` or `on*=` attributes** | Served as a static file by the FastAPI app |
 | `app/requirements-core.txt`, `app/requirements-ml.txt` | Split runtime deps (ML deps are lazy-loaded) | `pip install -r app/requirements-core.txt` |
 | `bridge/src/` | Bun + Proton Drive SDK wrapper; compiled into the SDK CLI in the image | `bun install` (tests only) |
 | `bridge/test/` | `bun test` unit tests for the pure bridge helpers | `bun test` (run from `bridge/`) |
@@ -120,7 +120,7 @@ These come from `SECURITY_HARDENING.md` (the F-01…F-14 fix matrix). Each is al
 | **F-11** | `/api/auth/refresh` **rotates** the refresh token — the old one is revoked before a new pair is minted. | `app/src/auth.py::refresh` |
 | **A-01** | `/api/search/face` reads at most `FACE_SEARCH_MAX_UPLOAD_BYTES + 1` bytes (`file.file.read(MAX + 1)`) and is a plain `def` (threadpool). `tests/test_api.py::TestSecurityRegressions` pins both. | `app/src/api_routes_search.py` |
 | **A-02** | `/api/status` `config` needs a **valid** access token (`_bearer_is_valid`), not just a bearer header. | `app/src/api_common.py::_bearer_is_valid` |
-| **A-03** | Metadata panel values are escaped unless explicitly marked as pre-built pill HTML. `test_metadata_panel_escapes_values` is the guard. | `app/src/static/index.html` (`loadPhotoMeta`) |
+| **A-03** | Metadata panel values are escaped unless explicitly marked as pre-built pill HTML. `test_metadata_panel_escapes_values` is the guard. | `app/src/static/app.js` (`loadPhotoMeta`) |
 | **A-04** | Bridge auth fails closed: `BRIDGE_TOKEN` is `:?`-required in compose and the bridge exits on an empty token unless loopback or `BRIDGE_AUTH_DISABLED=1`. | `bridge/src/bridge.ts::isAuthorized`, `compose.yml` |
 | **A-05** | Every list route clamps `limit`/`offset` (`_clamp_limit`), every similarity threshold goes through `_clamp_threshold`, bulk merges are capped (`MERGE_ALL_MAX_SOURCES`). | `app/src/api_common.py` |
 
