@@ -45,6 +45,7 @@ FULL_URL_TTL_SEC = 3600
 def api_photos(limit: int = 200, offset: int = 0, place: str | None = None,
                before: int | None = None, only_favorites: bool = False,
                include_archived: bool = False, tag: str | None = None,
+               after: int | None = None,
                user: CurrentUser = Depends(require_user)):
     """List photos with optional filters."""
     limit = api._clamp_limit(limit)
@@ -57,7 +58,7 @@ def api_photos(limit: int = 200, offset: int = 0, place: str | None = None,
         rows = done_photos(limit=limit, offset=offset, before=before,
                             only_favorites=only_favorites,
                             include_archived=include_archived,
-                            user_id=user.id)
+                            user_id=user.id, after=after)
     return {"photos": api._user_photos(user.id, rows)}
 
 

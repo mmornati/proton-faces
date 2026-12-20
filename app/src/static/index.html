@@ -116,6 +116,12 @@
   <div id="counts"></div>
   <div id="mapwrap" style="display:none"><div id="map"></div></div>
   <div id="daterailwrap" style="display:none"><div id="daterail"></div></div>
+  <div id="datejump" hidden role="dialog" aria-modal="true" aria-labelledby="dj-title">
+    <div class="dj-panel">
+      <div class="dj-head"><h3 id="dj-title">Jump to a date</h3><button type="button" class="secondary small dj-close" aria-label="Close">&#x2715;</button></div>
+      <div class="dj-body"></div>
+    </div>
+  </div>
   <div id="memorieswrap" style="display:none"><div id="memories"></div></div>
   <div id="view"></div>
 </main>
@@ -739,7 +745,11 @@ function _gridHtml(list) {
       const key = d.getFullYear() * 12 + d.getMonth();
       if (key !== _gridMonth) {
         _gridMonth = key;
-        out += `<h3 class="monthsep">${esc(_MONTH_FMT.format(d))}</h3>`;
+        const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+        const label = esc(_MONTH_FMT.format(d));
+        out += _timelineOn()
+          ? `<h3 class="monthsep" data-key="${key}" data-ym="${ym}"><button type="button" class="monthjump" aria-haspopup="dialog" title="Jump to another month">${label}<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></h3>`
+          : `<h3 class="monthsep" data-key="${key}" data-ym="${ym}">${label}</h3>`;
       }
     }
     out += cardHtml(p);
@@ -1400,6 +1410,8 @@ let _photosAbort = null;
 
 async function loadPhotos() {
   resetPhotoPaging();
+  _feedGen++;
+  _resetNewerPaging();
   // Supersede any in-flight load: two debounced searches ("be" then
   // "beach") could otherwise resolve out of order and the slower, stale
   // one would overwrite the grid and state.photos.
@@ -1407,7 +1419,8 @@ async function loadPhotos() {
   const abort = new AbortController();
   _photosAbort = abort;
   const src = state.photoSource || { type: "all" };
-  if (src.type === "all") loadMemories(); else $("#memorieswrap").style.display = "none";
+  // "On this day" belongs above today's photos, not above a jumped-to month.
+  if (src.type === "all" && !state.beforeTs) loadMemories(); else $("#memorieswrap").style.display = "none";
   let url;
   if (state.q) {
     url = `/api/search?q=${encodeURIComponent(state.q)}&limit=${photoPage}&offset=0`;
@@ -1441,6 +1454,8 @@ async function loadPhotos() {
     const rows = data.results || data.photos || [];
     renderPhotos(rows, false);
     state.photos = rows;
+    _attachTopSentinel();
+    _refreshDateRail();
     photoOffset = rows.length;
     if (rows.length < photoPage || (state.q && photoOffset >= SEARCH_RESULT_CAP)) photoDone = true;
   } finally {
@@ -1452,6 +1467,7 @@ async function loadMorePhotos() {
   if (photoLoading || photoDone) return;
   photoLoading = true;
   const q = state.q;
+  const gen = _feedGen;
   try {
     const src = state.photoSource || { type: "all" };
     let url;
@@ -1473,7 +1489,7 @@ async function loadMorePhotos() {
       url = `/api/photos?limit=${photoPage}&offset=${photoOffset}${state.beforeTs ? `&before=${state.beforeTs}` : ""}`;
     }
     const data = await api(url);
-    if (state.q !== q) return;
+    if (gen !== _feedGen || state.q !== q) return; // the grid was reloaded (date jump, new search) meanwhile
     const rows = data.results || data.photos || [];
     if (rows.length) {
       renderPhotos(rows, true);
@@ -1538,7 +1554,7 @@ async function loadTagsIndex() {
     document.querySelectorAll("nav a").forEach((x) => x.classList.remove("active"));
     document.querySelector('nav a[data-view="photos"]').classList.add("active");
     state.view = "photos";
-    $("#daterailwrap").style.display = "none";
+    hideDateRail();
     loadPhotos();
   }));
 }
@@ -1571,66 +1587,338 @@ async function loadAlbums(q = null) {
   }));
 }
 
+// ---- Date scrubber + jump picker (Photos timeline) -----------------------
+// The rail maps the whole library onto its height, one slice per month sized
+// by photo count, like the scrubbers of Google / Apple Photos. Only part of
+// the library is ever in the DOM, so a jump outside it reloads the grid from
+// that month (`before=`) and the grid then pages both ways: older on scroll
+// down, newer (`after=`) on scroll up.
+let _anchors = [];
+let _railSlices = []; // [{ym, y0, y1}] in 0..1, newest first
+let _newerOffset = 0;
+let _newerDone = true;
+let _newerLoading = false;
+let _feedGen = 0;
+const _MONTH_SHORT = new Intl.DateTimeFormat(undefined, { month: "short" });
+const _MONTH_LONG = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" });
+const _ymDate = (ym) => new Date(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)) - 1, 1);
+const _ymOf = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+const _timelineOn = () => state.view === "photos" && !state.q && (state.photoSource || {}).type === "all";
+const _topbarH = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--topbar-h")) || 62;
+
 function renderDateRail(anchors) {
+  _anchors = anchors;
+  const wrap = $("#daterailwrap");
   const rail = $("#daterail");
-  if (!anchors.length) { $("#daterailwrap").style.display = "none"; return; }
-  $("#daterailwrap").style.display = "";
-  let years = [];
-  const byYear = {};
-  anchors.forEach((a) => {
-    const y = a.ym.slice(0, 4);
-    if (!byYear[y]) { byYear[y] = []; years.push(y); }
-    byYear[y].push(a);
+  if (!anchors.length || !_timelineOn()) { hideDateRail(); return; }
+  wrap.style.display = "";
+  document.body.classList.add("has-daterail");
+  // A month's slice follows its photo count, with a floor so a month holding
+  // a single photo can still be hit with the pointer.
+  const total = anchors.reduce((s, a) => s + (a.n || 1), 0);
+  const floor = total / anchors.length * 0.25;
+  const weights = anchors.map((a) => (a.n || 1) + floor);
+  const sum = weights.reduce((s, w) => s + w, 0);
+  let acc = 0;
+  _railSlices = anchors.map((a, i) => {
+    const y0 = acc / sum;
+    acc += weights[i];
+    return { ym: a.ym, y0, y1: acc / sum };
   });
-  years = years.sort().reverse();
-  rail.innerHTML = years.map((y) => `
-    <div class="yr" data-year="${y}">${y}</div>`).join("");
-  rail.querySelectorAll(".yr").forEach((yrEl) => {
-    yrEl.addEventListener("click", () => {
-      const y = yrEl.dataset.year;
-      const open = yrEl.classList.contains("expanded");
-      rail.querySelectorAll(".yr").forEach((e) => { e.classList.remove("expanded", "active"); });
-      rail.querySelectorAll(".mo").forEach((e) => e.remove());
-      if (open) return;
-      yrEl.classList.add("expanded");
-      const mos = byYear[y].slice().reverse();
-      mos.forEach((a) => {
-        const mo = document.createElement("div");
-        mo.className = "mo";
-        mo.textContent = a.label.split(" ")[0]; // e.g. "Aug"
-        mo.title = a.label;
-        mo.addEventListener("click", () => jumpToDate(a.ym, a.first_ts));
-        yrEl.after(mo);
-      });
-    });
+  const h = rail.clientHeight || 600;
+  let lastY = -100;
+  let marks = "";
+  _railSlices.forEach((s, i) => {
+    const y = anchors[i].ym.slice(0, 4);
+    const next = _railSlices[i - 1];
+    if (next && next.ym.slice(0, 4) === y) return; // only the newest month of each year
+    const px = s.y0 * h;
+    const label = px - lastY >= 18;
+    if (label) lastY = px;
+    marks += `<div class="dr-year${label ? "" : " dot"}" style="top:${(s.y0 * 100).toFixed(3)}%" data-ym="${esc(s.ym)}">${label ? esc(y) : ""}</div>`;
   });
+  rail.innerHTML = `${marks}
+    <div class="dr-pos" aria-hidden="true"></div>
+    <div class="dr-hover" aria-hidden="true"><span></span></div>
+    <button type="button" class="dr-handle" aria-label="Jump to a date" title="Drag to scrub, tap to pick a date">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 10 5-5 5 5M7 14l5 5 5-5"/></svg>
+    </button>`;
+  _syncRailPos();
 }
+
+function _sliceAt(frac) {
+  frac = Math.min(Math.max(frac, 0), 0.99999);
+  return _railSlices.find((s) => frac < s.y1) || _railSlices[_railSlices.length - 1];
+}
+
+function _sliceFor(ym) {
+  // The grid groups months in local time, the anchors in UTC: fall back to
+  // the nearest older month when the exact one is missing.
+  return _railSlices.find((s) => s.ym <= ym) || _railSlices[_railSlices.length - 1];
+}
+
+function _currentGridYm() {
+  const grid = document.querySelector("#view .grid");
+  if (!grid || !grid.querySelector(".monthsep")) return null;
+  // The month of the first photo row under the sticky headings.
+  const r = grid.getBoundingClientRect();
+  const y = Math.max(_topbarH() + 44, r.top + 8);
+  let el = null;
+  for (let dy = 0; dy <= 48 && !el; dy += 12) {
+    const hit = document.elementFromPoint(r.left + Math.min(r.width / 2, 60), y + dy);
+    el = hit && hit.closest("#view .grid > .card, #view .grid > .monthsep");
+  }
+  if (!el) el = y > r.bottom ? grid.lastElementChild : grid.firstElementChild;
+  while (el && !el.classList.contains("monthsep")) el = el.previousElementSibling;
+  return (el || grid.querySelector(".monthsep")).dataset.ym || null;
+}
+
+let _railRaf = 0;
+let _railIdle = 0;
+function _syncRailPos() {
+  _railRaf = 0;
+  const rail = $("#daterail");
+  if (!rail || !_railSlices.length || $("#daterailwrap").style.display === "none") return;
+  if (rail.classList.contains("dragging")) return;
+  const ym = _currentGridYm();
+  const slice = ym ? _sliceFor(ym) : _railSlices[0];
+  const frac = (slice.y0 + slice.y1) / 2;
+  const pct = (frac * 100).toFixed(3) + "%";
+  rail.style.setProperty("--pos", pct);
+}
+
+window.addEventListener("scroll", () => {
+  if (!_railRaf) _railRaf = requestAnimationFrame(_syncRailPos);
+  const wrap = $("#daterailwrap");
+  if (!wrap || wrap.style.display === "none") return;
+  wrap.classList.add("scrolling");
+  clearTimeout(_railIdle);
+  _railIdle = setTimeout(() => wrap.classList.remove("scrolling"), 1500);
+}, { passive: true });
+window.addEventListener("resize", () => { if (_anchors.length && $("#daterailwrap").style.display !== "none") renderDateRail(_anchors); });
+
+(() => {
+  const rail = $("#daterail");
+  if (!rail) return;
+  let drag = null; // {id, moved, fromHandle, startY}
+  const fracOf = (e) => {
+    const r = rail.getBoundingClientRect();
+    return (e.clientY - r.top) / r.height;
+  };
+  const showHover = (frac) => {
+    if (!_railSlices.length) return null;
+    const s = _sliceAt(frac);
+    const hov = rail.querySelector(".dr-hover");
+    if (!hov) return s;
+    hov.style.top = (Math.min(Math.max(frac, 0), 1) * 100).toFixed(3) + "%";
+    hov.querySelector("span").textContent = _MONTH_LONG.format(_ymDate(s.ym));
+    rail.classList.add("hovering");
+    return s;
+  };
+  rail.addEventListener("pointermove", (e) => {
+    if (drag && drag.id === e.pointerId) {
+      if (Math.abs(e.clientY - drag.startY) > 4) drag.moved = true;
+      if (!drag.moved) return;
+      rail.classList.add("dragging");
+      const frac = Math.min(Math.max(fracOf(e), 0), 1);
+      rail.style.setProperty("--pos", (frac * 100).toFixed(3) + "%");
+      showHover(frac);
+      return;
+    }
+    if (e.pointerType === "mouse") showHover(fracOf(e));
+  });
+  rail.addEventListener("pointerleave", (e) => { if (!drag && e.pointerType === "mouse") rail.classList.remove("hovering"); });
+  rail.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || !_railSlices.length) return;
+    const fromHandle = !!e.target.closest(".dr-handle");
+    // On touch only the handle scrubs, so the screen edge still scrolls.
+    if (e.pointerType !== "mouse" && !fromHandle) return;
+    drag = { id: e.pointerId, moved: false, fromHandle, startY: e.clientY };
+    try { rail.setPointerCapture(e.pointerId); } catch (err) { /* pointer already gone */ }
+    e.preventDefault();
+  });
+  const end = (e, cancel) => {
+    if (!drag || drag.id !== e.pointerId) return;
+    const d = drag;
+    drag = null;
+    rail.classList.remove("dragging");
+    if (e.pointerType !== "mouse") rail.classList.remove("hovering");
+    if (cancel) { _syncRailPos(); return; }
+    if (!d.moved && d.fromHandle) { openDateJump(); return; }
+    jumpToMonth(_sliceAt(fracOf(e)).ym);
+  };
+  rail.addEventListener("pointerup", (e) => end(e, false));
+  rail.addEventListener("pointercancel", (e) => end(e, true));
+  rail.addEventListener("keydown", (e) => {
+    if (e.target.closest(".dr-handle") && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openDateJump(); }
+  });
+})();
 
 async function loadAnchors() {
   try {
     const data = await api("/api/photos/anchors");
     renderDateRail(data.anchors || []);
   } catch (e) {
-    $("#daterailwrap").style.display = "none";
+    hideDateRail();
   }
 }
 
-function jumpToDate(ym, firstTs) {
-  state.beforeTs = firstTs;
+function hideDateRail() {
+  $("#daterailwrap").style.display = "none";
+  document.body.classList.remove("has-daterail");
+}
+
+function _refreshDateRail() {
+  if (_timelineOn() && _anchors.length) renderDateRail(_anchors);
+  else hideDateRail();
+}
+
+function _scrollToLoadedMonth(ym) {
+  const sep = document.querySelector(`#view .grid > .monthsep[data-ym="${ym}"]`);
+  const card = sep && sep.nextElementSibling;
+  if (!card) return false;
+  const y = card.getBoundingClientRect().top + window.scrollY - _topbarH() - sep.offsetHeight - 6;
+  window.scrollTo({ top: Math.max(0, y), behavior: "auto" });
+  return true;
+}
+
+async function jumpToMonth(ym) {
+  closeDateJump();
+  if (!ym) return;
+  if (_scrollToLoadedMonth(ym)) { _syncRailPos(); return; }
   state.photoSource = { type: "all" };
   state.q = "";
   $("#q").value = "";
-  resetPhotoPaging();
-  api(`/api/photos?before=${firstTs}&limit=${photoPage}&offset=0`)
-    .then((data) => {
-      renderPhotos(data.photos || [], false);
-      state.photos = data.photos || [];
-      photoOffset = (data.photos || []).length;
-      if ((data.photos || []).length < photoPage) photoDone = true;
-      toast(`Showing photos up to ${ym}`);
-    })
-    .catch((e) => toast("Error: " + e.message));
+  const newest = _anchors.length && ym >= _anchors[0].ym;
+  const d = _ymDate(ym);
+  state.beforeTs = newest ? null : Math.floor(new Date(d.getFullYear(), d.getMonth() + 1, 1).getTime() / 1000) - 1;
+  try {
+    await loadPhotos();
+  } catch (e) {
+    toast("Error: " + e.message);
+    return;
+  }
+  window.scrollTo({ top: 0, behavior: "auto" });
+  _syncRailPos();
 }
+
+function _resetNewerPaging() {
+  _newerOffset = 0;
+  _newerDone = !state.beforeTs;
+  _newerLoading = false;
+}
+
+const _topSentinelObserver = new IntersectionObserver((entries) => {
+  if (entries[0].isIntersecting) loadNewerPhotos();
+}, { rootMargin: "600px 0px 0px 0px" });
+
+function _attachTopSentinel() {
+  const el = $("#view");
+  const old = $("#sentinel-top");
+  if (old) { _topSentinelObserver.unobserve(old); old.remove(); }
+  if (_newerDone || !_timelineOn()) return;
+  const s = document.createElement("div");
+  s.id = "sentinel-top";
+  s.style.height = "1px";
+  el.prepend(s);
+  _topSentinelObserver.observe(s);
+}
+
+async function loadNewerPhotos() {
+  if (_newerLoading || _newerDone || !state.beforeTs || !_timelineOn()) return;
+  const gen = _feedGen;
+  _newerLoading = true;
+  try {
+    const data = await api(`/api/photos?after=${state.beforeTs}&limit=${photoPage}&offset=${_newerOffset}`);
+    if (gen !== _feedGen) return;
+    const rows = data.photos || [];
+    if (rows.length) _prependPhotos(rows);
+    _newerOffset += rows.length;
+    if (rows.length < photoPage) {
+      _newerDone = true;
+      const s = $("#sentinel-top");
+      if (s) { _topSentinelObserver.unobserve(s); s.remove(); }
+    }
+  } catch (e) {
+    if (gen === _feedGen) toast("Error loading newer photos: " + e.message);
+  } finally {
+    if (gen === _feedGen) _newerLoading = false;
+  }
+  // Still in view (short page, tall screen): keep filling upwards.
+  const s = $("#sentinel-top");
+  if (s && gen === _feedGen && s.getBoundingClientRect().bottom > -600) loadNewerPhotos();
+}
+
+function _prependPhotos(rows) {
+  const grid = $("#view .grid");
+  if (!grid) return;
+  const top = _topbarH();
+  const anchor = [...grid.querySelectorAll(".card")].find((c) => c.getBoundingClientRect().bottom > top) || grid.querySelector(".card");
+  const before = anchor ? anchor.getBoundingClientRect().top : 0;
+  const saved = _gridMonth;
+  _gridMonth = null;
+  const html = _gridHtml(rows);
+  const lastKey = _gridMonth;
+  _gridMonth = saved;
+  const first = grid.firstElementChild;
+  if (first && first.classList.contains("monthsep") && Number(first.dataset.key) === lastKey) first.remove();
+  grid.insertAdjacentHTML("afterbegin", html);
+  state.photos = rows.concat(state.photos);
+  if (anchor) window.scrollBy(0, anchor.getBoundingClientRect().top - before);
+}
+
+function openDateJump() {
+  if (!_anchors.length) return;
+  const box = $("#datejump");
+  const counts = {};
+  _anchors.forEach((a) => { counts[a.ym] = a.n || 1; });
+  const years = [...new Set(_anchors.map((a) => a.ym.slice(0, 4)))];
+  const cur = _currentGridYm();
+  const curYm = cur ? _sliceFor(cur).ym : _anchors[0].ym;
+  box.querySelector(".dj-body").innerHTML = years.map((y) => {
+    const months = [];
+    for (let m = 1; m <= 12; m++) {
+      const ym = `${y}-${String(m).padStart(2, "0")}`;
+      const n = counts[ym];
+      const name = _MONTH_SHORT.format(new Date(Number(y), m - 1, 1));
+      months.push(n
+        ? `<button type="button" class="dj-mo${ym === curYm ? " current" : ""}" data-ym="${ym}" title="${esc(_MONTH_LONG.format(new Date(Number(y), m - 1, 1)))} · ${n} photo${n === 1 ? "" : "s"}">${esc(name)}</button>`
+        : `<span class="dj-mo empty" aria-hidden="true">${esc(name)}</span>`);
+    }
+    const yearTotal = _anchors.filter((a) => a.ym.startsWith(y)).reduce((s, a) => s + (a.n || 1), 0);
+    return `<section class="dj-year${curYm.startsWith(y) ? " current" : ""}">
+      <button type="button" class="dj-y" data-ym="${esc(_anchors.find((a) => a.ym.startsWith(y)).ym)}">${esc(y)} <span>${yearTotal}</span></button>
+      <div class="dj-months">${months.join("")}</div>
+    </section>`;
+  }).join("");
+  box.hidden = false;
+  document.body.classList.add("dj-open");
+  const curBtn = box.querySelector(".dj-mo.current") || box.querySelector(".dj-mo:not(.empty)");
+  const curYear = box.querySelector(".dj-year.current");
+  if (curYear) curYear.scrollIntoView({ block: "center" });
+  if (curBtn) curBtn.focus({ preventScroll: true });
+}
+
+function closeDateJump() {
+  const box = $("#datejump");
+  if (!box || box.hidden) return;
+  box.hidden = true;
+  document.body.classList.remove("dj-open");
+}
+
+(() => {
+  const box = $("#datejump");
+  if (!box) return;
+  box.addEventListener("click", (e) => {
+    if (e.target === box || e.target.closest(".dj-close")) { closeDateJump(); return; }
+    const b = e.target.closest("button[data-ym]");
+    if (b) jumpToMonth(b.dataset.ym);
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !box.hidden) closeDateJump(); });
+  $("#view").addEventListener("click", (e) => {
+    if (e.target.closest(".monthjump")) { e.preventDefault(); openDateJump(); }
+  });
+})();
 
 // "Show small clusters" toggle: anonymous clusters below MIN_CLUSTER_SIZE
 // are hidden by default (they were 59% of the People page in a real
@@ -1819,7 +2107,7 @@ function bindPersonCards(people, scope) {
       state.view = "photos";
       document.querySelectorAll("nav a").forEach((x) => x.classList.remove("active"));
       document.querySelector('nav a[data-view="photos"]').classList.add("active");
-      $("#daterailwrap").style.display = "none";
+      hideDateRail();
       $("#mapwrap").style.display = "none";
       showLoader("Loading photos…");
       try {
@@ -2276,7 +2564,7 @@ async function showPersonMap(pid) {
   document.querySelector('nav a[data-view="photos"]').classList.add("active");
   state.q = "";
   $("#q").value = "";
-  $("#daterailwrap").style.display = "none";
+  hideDateRail();
   $("#memorieswrap").style.display = "none";
   showLoader("Loading map…");
   try {
@@ -2395,32 +2683,32 @@ document.querySelectorAll("nav a").forEach((a) => {
     $("#q").placeholder = searchPlaceholder();
     $("#memorieswrap").style.display = "none";
     if (state.view === "people") {
-      $("#daterailwrap").style.display = "none"; $("#mapwrap").style.display = "none";
+      hideDateRail(); $("#mapwrap").style.display = "none";
       loadPeople();
     }
     else if (state.view === "unassigned") {
-      $("#daterailwrap").style.display = "none"; $("#mapwrap").style.display = "none";
+      hideDateRail(); $("#mapwrap").style.display = "none";
       loadUnassigned();
     }
     else if (state.view === "places") {
-      $("#daterailwrap").style.display = "none"; loadPlaces();
+      hideDateRail(); loadPlaces();
     }
     else if (state.view === "albums") {
       state.photoSource = { type: "all" };
-      $("#daterailwrap").style.display = "none"; $("#mapwrap").style.display = "none";
+      hideDateRail(); $("#mapwrap").style.display = "none";
       loadAlbums();
     }
     else if (state.view === "favorites" || state.view === "archive") {
       state.photoSource = { type: state.view };
-      $("#daterailwrap").style.display = "none"; $("#mapwrap").style.display = "none";
+      hideDateRail(); $("#mapwrap").style.display = "none";
       loadPhotos();
     }
     else if (state.view === "tags") {
-      $("#daterailwrap").style.display = "none"; $("#mapwrap").style.display = "none";
+      hideDateRail(); $("#mapwrap").style.display = "none";
       loadTagsIndex();
     }
     else if (state.view === "duplicates") {
-      $("#daterailwrap").style.display = "none"; $("#mapwrap").style.display = "none"; $("#memorieswrap").style.display = "none";
+      hideDateRail(); $("#mapwrap").style.display = "none"; $("#memorieswrap").style.display = "none";
       loadPhotoDuplicates();
     }
     else {
@@ -2447,6 +2735,7 @@ async function runSearch() {
     if (state.view === "albums") return loadAlbums("");
     if (state.view === "places") return loadPlaces("");
     state.photoSource = { type: "all" };
+    state.beforeTs = null;
     setViewTitle();
     return loadPhotos();
   }
@@ -2460,7 +2749,7 @@ async function runSearch() {
   }
   state.photoSource = { type: "all" };
   $("#mapwrap").style.display = "none";
-  $("#daterailwrap").style.display = "none";
+  hideDateRail();
   setViewTitle();
   await loadPhotos();
 }
@@ -2559,7 +2848,7 @@ $("#facesubmit").addEventListener("click", async () => {
     document.querySelectorAll("nav a").forEach((x) => x.classList.remove("active"));
     document.querySelector('nav a[data-view="photos"]').classList.add("active");
     $("#mapwrap").style.display = "none";
-    $("#daterailwrap").style.display = "none";
+    hideDateRail();
     $("#memorieswrap").style.display = "none";
     renderPhotos(data.results || [], false);
     state.photos = data.results || [];
@@ -2944,9 +3233,9 @@ function renderAdminChecksSection() {
     <h4>Server checks</h4>
     <div class="adminactions">
       <button id="admin-run-checks" class="small">${running ? "Running…" : "Run checks now"}</button>
-      <span class="hint">${items ? `last run ${fmtRelative((Date.now() - items.ts) / 1000)} ago` : ""}</span>
+      <span class="hint">${items ? `last run ${fmtRelative(items.ts)}` : ""}</span>
     </div>
-    ${items ? `<table>${rows}${bridgeBlock}</table>` : `<div class="empty">Click "Run checks now" to evaluate.</div>`}`;
+    ${items ? `<table class="admin-checks">${rows}${bridgeBlock}</table>` : `<div class="empty">Click "Run checks now" to evaluate.</div>`}`;
 }
 
 function renderAdminBackupSection() {
@@ -2959,10 +3248,10 @@ function renderAdminBackupSection() {
   } else {
     for (const b of adminBackups) {
       rows += `<tr>
-        <td class="v">${esc(b.name)}</td>
-        <td class="v">${esc(fmtBytes(b.size_bytes))}</td>
-        <td class="v">${esc(fmtAbs(b.ts))}</td>
-        <td class="v"><button class="small admin-del-backup" data-name="${esc(b.name)}">Delete</button></td>
+        <td class="v bk-name">${esc(b.name)}</td>
+        <td class="v bk-size">${esc(fmtBytes(b.size_bytes))}</td>
+        <td class="v bk-date">${esc(fmtAbs(b.ts))}</td>
+        <td class="v bk-act"><button class="small admin-del-backup" data-name="${esc(b.name)}">Delete</button></td>
       </tr>`;
     }
   }
@@ -2973,7 +3262,7 @@ function renderAdminBackupSection() {
       <button id="admin-prune-backups" class="small secondary" ${backupsDisabled ? "disabled title='Backups disabled in demo mode'" : ""}>Prune to keep ${(adminSchedule || {}).keep}</button>
       <span class="hint">Backups are SQLite VACUUM snapshots in the data dir.</span>
     </div>
-    <table>${rows}</table>`;
+    <table class="admin-backups">${rows}</table>`;
 }
 
 function renderAdminScheduleSection() {
@@ -3026,13 +3315,13 @@ function renderAdminUsersSection() {
       ? `<span class="pill ok">on</span> <button class="small admin-2fa-disable-user" data-id="${u.id}" data-name="${esc(u.username)}">Disable</button>`
       : `<span class="pill">off</span>`;
     const editing = adminEditId === u.id;
-    rows += `<tr>
-      <td class="v">${esc(u.username)}</td>
-      <td class="v">${esc(u.display_name || "")}</td>
-      <td class="v">${pillFor(u.role, ["read", "write", "admin"])}</td>
-      <td class="v">${tfa}</td>
-      <td class="v">${esc(fmtRelative(Date.now() / 1000 - u.created_at))}</td>
-      <td class="v">
+    rows += `<tr class="admin-user-row">
+      <td class="v u-name">${esc(u.username)}</td>
+      <td class="v u-display">${esc(u.display_name || "")}</td>
+      <td class="v u-role">${pillFor(u.role, ["read", "write", "admin"])}</td>
+      <td class="v u-2fa" data-label="2FA">${tfa}</td>
+      <td class="v u-created" data-label="Created">${esc(fmtRelative(u.created_at))}</td>
+      <td class="v u-actions">
         <button class="small admin-edit-user" data-id="${u.id}">${editing ? "Cancel" : "Edit"}</button>
         <button class="small admin-logout-user" data-id="${u.id}">Revoke</button>
         <button class="small secondary admin-del-user" data-id="${u.id}">Delete</button>
@@ -3070,7 +3359,7 @@ function renderAdminUsersSection() {
       </select>
       <button class="small" id="admin-create-user" ${usersDisabled ? "disabled title='User management disabled in demo mode'" : ""}>Create</button>
     </div>
-    <table>
+    <table class="admin-users">
       <thead>
         <tr>
           <th>Username</th>

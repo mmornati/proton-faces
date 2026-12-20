@@ -1073,7 +1073,7 @@ def _anchors_payload() -> dict:
             label = _dt.datetime.strptime(ym, "%Y-%m").strftime("%b %Y")
         except Exception:
             label = ym
-        anchors.append({"ym": ym, "label": label, "first_ts": r["first_ts"]})
+        anchors.append({"ym": ym, "label": label, "first_ts": r["first_ts"], "n": r["n"]})
     payload = {"anchors": anchors}
     api._anchors_cache = (now, payload)
     return payload

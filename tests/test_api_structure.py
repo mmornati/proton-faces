@@ -261,4 +261,6 @@ def test_grid_month_headings_are_escaped_and_skip_ranked_results():
     carry a score and must not get them."""
     html, _ = _spa_sources()
     assert 'if (p.score === undefined && p.capture_time)' in html
-    assert '<h3 class="monthsep">${esc(_MONTH_FMT.format(d))}</h3>' in html
+    assert 'const label = esc(_MONTH_FMT.format(d));' in html
+    assert 'aria-haspopup="dialog" title="Jump to another month">${label}<svg' in html
+    assert 'data-ym="${ym}">${label}</h3>' in html
