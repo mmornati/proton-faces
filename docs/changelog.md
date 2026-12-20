@@ -6,6 +6,17 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 
 ## Unreleased
 
+## 1.7.0 — 2026-12-20
+
+Highlights: an optional, much more accurate search model (SigLIP 2), place names understood inside search queries, and search results sorted by date.
+
+### Upgrade notes
+
+- Pull both images and restart the indexer as well as the app: the indexer creates the new `clips_siglip2` table at startup.
+- `SEARCH_MODEL` defaults to `clip`, so nothing changes until you opt in. To switch, set `SEARCH_MODEL=siglip2` on **both** the indexer and the app. The indexer then re-embeds every thumbnail in the background: about 0.9 s per photo per core on an Intel N100, so roughly 21 h for 80k photos on one thread, or about half that with `ORT_INTRA_OP_THREADS=2` on the indexer. Search keeps serving CLIP until 98 % of the photos have SigLIP 2 vectors. Follow the progress in `/api/status` under `search_index`. Photos added during the re-embedding become searchable at the switch-over.
+- With `siglip2`, each app worker uses about 0.6–0.75 GB more RAM, and a query takes about 0.3 s on an N100.
+- The app image is about 0.9 GB larger (SigLIP 2 image and text encoders).
+
 ### Added
 
 - `SEARCH_MODEL=siglip2` runs text search on Google's SigLIP 2 ViT-B/16, which is natively multilingual and about twice as precise as CLIP on French queries. The indexer re-embeds the library in the background, and search switches over once the new vectors are complete.
@@ -15,6 +26,10 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 ### Fixed
 
 - "On this day" no longer shows above search results.
+
+### Dependencies
+
+- pillow-heif 1.9.
 
 ## 1.6.0 — 2026-12-20
 
