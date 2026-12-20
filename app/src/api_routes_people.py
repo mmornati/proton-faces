@@ -15,6 +15,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 import api  # noqa: E402  (intentional: see api_common docstring)
 from auth import CurrentUser, require_role, require_user
 from store import (
+    MergeUndoError,
     assign_face_person,
     assign_faces_person_bulk,
     count_faces_for_person,
@@ -29,11 +30,16 @@ from store import (
     person_map_markers,
     person_mean_matrix_from_cache,
     photos_for_person,
+    recent_merges,
+    record_merge,
     rename_person,
     set_person_cover_face_if_unset,
     similar_faces,
+    snapshot_merge,
+    split_person,
     unassign_face,
     unassigned_faces,
+    undo_merge,
 )
 
 log = logging.getLogger("api")
@@ -274,14 +280,17 @@ def api_rename_person(person_id: int, body: dict = Body(...),
     existing = find_person_by_name(name, exclude_id=person_id)
     if existing is not None:
         api._drop_person_crops(person_id)
+        snap = snapshot_merge(existing["id"], [person_id])
         merge_person(person_id, existing["id"])
         api._merge_propagate(existing["id"])
+        undo_id = record_merge(snap)
         api._invalidate_dups_cache()
         api._invalidate_people_cache()
         tgt = get_person(existing["id"])
         return {
             "ok": True,
             "merged": True,
+            "undo_id": undo_id,
             "target_id": existing["id"],
             "photo_count": tgt["photo_count"] if tgt else None,
             "face_count": tgt["face_count"] if tgt else None,
@@ -305,18 +314,66 @@ def api_merge_people(source_id: int, body: dict = Body(...),
     if target is None:
         raise HTTPException(404, "target person not found")
     api._drop_person_crops(source_id)
+    snap = snapshot_merge(target_id, [source_id])
     merge_person(source_id, target_id)
     assigned = api._merge_propagate(target_id)
+    undo_id = record_merge(snap)
     api._invalidate_dups_cache()
     api._invalidate_people_cache()
     tgt = get_person(target_id)
     return {
         "ok": True,
+        "undo_id": undo_id,
         "target_id": target_id,
         "assigned_similar": assigned,
         "photo_count": tgt["photo_count"] if tgt else None,
         "face_count": tgt["face_count"] if tgt else None,
     }
+
+
+@router.get("/api/people/merges")
+def api_recent_merges(limit: int = 20, user: CurrentUser = Depends(require_user)):
+    """Recent people merges that can still be undone (30 days)."""
+    return {"merges": recent_merges(api._clamp_limit(limit, default=20, max_limit=100))}
+
+
+@router.post("/api/people/merges/{merge_id}/undo")
+def api_undo_merge(merge_id: int, user: CurrentUser = Depends(require_role("write"))):
+    """Revert a merge: recreate the merged people and move their faces back."""
+    try:
+        out = undo_merge(merge_id)
+    except MergeUndoError as exc:
+        raise HTTPException(409, str(exc))
+    api._drop_person_crops(out["target_id"])
+    api._invalidate_dups_cache()
+    api._invalidate_people_cache()
+    return {"ok": True, **out}
+
+
+SPLIT_MAX_FACES = 5000
+
+
+@router.post("/api/people/{person_id}/split")
+def api_split_person(person_id: int, body: dict = Body(...),
+                      user: CurrentUser = Depends(require_role("write"))):
+    """Move some of a person's faces to a new person (undo a wrong cluster)."""
+    face_ids = body.get("face_ids")
+    if (not isinstance(face_ids, list) or not face_ids
+            or not all(isinstance(f, int) and not isinstance(f, bool) for f in face_ids)):
+        raise HTTPException(400, "face_ids must be a non-empty list of integers")
+    if len(face_ids) > SPLIT_MAX_FACES:
+        raise HTTPException(400, f"at most {SPLIT_MAX_FACES} faces per split")
+    name = body.get("name")
+    name = name.strip() if isinstance(name, str) and name.strip() else None
+    if get_person(person_id) is None:
+        raise HTTPException(404, "person not found")
+    new_id, moved = split_person(person_id, face_ids, name)
+    if not moved:
+        raise HTTPException(400, "none of these faces belong to this person")
+    api._drop_person_crops(person_id)
+    api._invalidate_dups_cache()
+    api._invalidate_people_cache()
+    return {"ok": True, "new_person_id": new_id, "moved": moved}
 
 
 @router.get("/api/people/{person_id}/similar")
@@ -380,17 +437,20 @@ def api_merge_all(target_id: int, body: dict = Body(default={}),
         seen.add(sid)
         ids.append(sid)
     live = live_person_ids(ids)
+    snap = snapshot_merge(target_id, live)
     if live:
         api._drop_people_crops(live)
         merged_count = merge_people_bulk(live, target_id)
     else:
         merged_count = 0
     assigned = api._merge_propagate(target_id) if merged_count else 0
+    undo_id = record_merge(snap) if merged_count else None
     api._invalidate_dups_cache()
     api._invalidate_people_cache()
     tgt = get_person(target_id)
     return {
         "ok": True,
+        "undo_id": undo_id,
         "target_id": target_id,
         "merged_count": merged_count,
         "assigned_similar": assigned,
@@ -406,7 +466,8 @@ def api_merge_all_similar(target_id: int, body: dict = Body(default={}),
 
     Bounded on purpose: ``threshold`` is clamped to ``[THRESHOLD_MIN, 1.0]``
     and ``max_sources`` to ``MERGE_ALL_MAX_SOURCES`` so a single request can
-    never fold the whole people table into one cluster (there is no undo).
+    never fold the whole people table into one cluster (undo exists, via
+    ``/api/people/merges``, but only for 30 days).
     ``dry_run: true`` returns the candidate count without merging so the UI
     can confirm first.
     """
@@ -440,13 +501,16 @@ def api_merge_all_similar(target_id: int, body: dict = Body(default={}),
         return {"ok": True, "target_id": target_id, "merged_count": 0, "assigned_similar": 0,
                 "photo_count": target["photo_count"], "face_count": target["face_count"]}
     api._drop_people_crops(source_ids)
+    snap = snapshot_merge(target_id, source_ids)
     merged_count = merge_people_bulk(source_ids, target_id)
     assigned = api._merge_propagate(target_id) if merged_count else 0
+    undo_id = record_merge(snap) if merged_count else None
     api._invalidate_dups_cache()
     api._invalidate_people_cache()
     tgt = get_person(target_id)
     return {
         "ok": True,
+        "undo_id": undo_id,
         "target_id": target_id,
         "merged_count": merged_count,
         "assigned_similar": assigned,

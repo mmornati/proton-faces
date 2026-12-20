@@ -249,7 +249,13 @@
         <div class="cpname" id="cpsrcname"></div>
         <div class="cphint">Pick the photo that best shows who this is. The current cover is highlighted.</div>
       </div>
+      <button id="cpsplit" class="secondary small" type="button" aria-pressed="false" title="Move faces that are someone else to a new person">Split…</button>
       <button id="cpclose" class="secondary small">Close</button>
+    </div>
+    <div id="cpsplitbar" hidden>
+      <span id="cpsplitcount">Tap the faces that are not this person.</span>
+      <input id="cpsplitname" type="text" placeholder="Name (optional)" aria-label="Name of the new person">
+      <button id="cpsplitgo" type="button" disabled>Move to new person</button>
     </div>
     <div id="coverpickgrid"><div class="empty">Loading faces…</div></div>
   </div>
@@ -675,12 +681,60 @@ function fmtAlbumRange(a) {
   return sy === ey ? String(sy) : `${sy}–${ey}`;
 }
 
-function toast(msg) {
+function toast(msg, action) {
   const t = document.createElement("div");
   t.className = "toast";
-  t.textContent = msg;
+  const span = document.createElement("span");
+  span.textContent = msg;
+  t.appendChild(span);
+  if (action) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "toastaction";
+    b.textContent = action.label;
+    b.addEventListener("click", () => { t.remove(); action.run(); });
+    t.appendChild(b);
+  }
   document.body.appendChild(t);
-  setTimeout(() => t.remove(), 3500);
+  setTimeout(() => t.remove(), action ? 10000 : 3500);
+}
+
+// Offered right after a merge: reverts it (the server keeps 30 days of them,
+// also listed under People → Recent merges).
+function _undoAction(undoId) {
+  if (!undoId) return undefined;
+  return { label: "Undo", run: () => undoMerge(undoId) };
+}
+
+async function loadRecentMerges() {
+  const box = $("#recentmergelist");
+  if (!box) return;
+  try {
+    const d = await api("/api/people/merges?limit=20");
+    const rows = d.merges || [];
+    if (!rows.length) { box.innerHTML = '<span class="smhint">No merges in the last 30 days.</span>'; return; }
+    const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+    box.innerHTML = rows.map((m) => {
+      const names = m.source_names.filter(Boolean);
+      const src = names.length ? names.slice(0, 3).join(", ") + (m.source_count > 3 ? ` +${m.source_count - 3}` : "")
+        : (m.source_count === 1 ? "1 unnamed person" : `${m.source_count} unnamed people`);
+      return `<div class="rmrow"><span class="rmtext"><b>${esc(src)}</b> → ${esc(m.target_name || "person " + m.target_id)}
+        <span class="rmmeta">${m.face_count} faces · ${esc(when.format(new Date(m.created_at * 1000)))}</span></span>
+        <button type="button" class="secondary small" data-undo="${m.id}">Undo</button></div>`;
+    }).join("");
+    box.querySelectorAll("button[data-undo]").forEach((b) => b.addEventListener("click", async () => {
+      b.disabled = true;
+      await undoMerge(+b.dataset.undo);
+    }));
+  } catch (e) { box.innerHTML = `<span class="smhint">Error: ${esc(e.message)}</span>`; }
+}
+
+async function undoMerge(undoId) {
+  try {
+    const r = await api(`/api/people/merges/${undoId}/undo`, { method: "POST" });
+    toast(`Merge undone · ${r.restored.length} ${r.restored.length === 1 ? "person" : "people"} restored`);
+    if (state.view === "people") loadPeople(peopleQ);
+  } catch (e) { toast("Undo failed: " + e.message); }
 }
 
 function showLoader(msg) {
@@ -2245,7 +2299,12 @@ function renderPeopleGrid(people) {
         <div id="smmoreslot"></div>
       </div>
     </div>
+    <details class="recentmerges" id="recentmerges">
+      <summary>Recent merges</summary>
+      <div id="recentmergelist"><span class="smhint">Loading…</span></div>
+    </details>
     <div class="people-grid">${people.map(personCardHtml).join("")}</div>`;
+  $("#recentmerges").addEventListener("toggle", (e) => { if (e.target.open) loadRecentMerges(); });
   const total = $("#peopletotal");
   if (peopleQ) {
     total.textContent = `${people.length} of ${peopleTotal} matching`;
@@ -2294,7 +2353,7 @@ function bindPersonCards(people, scope) {
         if (!name) return;
         const r = await api(`/api/people/${pid}/name`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
         if (r.merged) {
-          toast(`Merged into existing "…${name}" (auto-tagged ${r.assigned_similar || 0}).`);
+          toast(`Merged into existing "…${name}" (auto-tagged ${r.assigned_similar || 0}).`, _undoAction(r.undo_id));
           patchAfterMerge(pid, r.target_id, r);
         } else {
           toast("Renamed.");
@@ -2404,7 +2463,7 @@ async function renderMergePickerList() {
     const target = +item.dataset.tid;
     const r = await api(`/api/people/${mpSrcId}/merge`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target_id: target }) });
     closeMergePicker();
-    toast(`Merged into ${mpPeople.find((p) => p.id === target)?.name || "person " + target}. Auto-tagged ${r.assigned_similar || 0} faces.`);
+    toast(`Merged into ${mpPeople.find((p) => p.id === target)?.name || "person " + target}. Auto-tagged ${r.assigned_similar || 0} faces.`, _undoAction(r.undo_id));
     patchAfterMerge(mpSrcId, target, r);
   }));
 }
@@ -2443,12 +2502,19 @@ function renderCoverPicker() {
     return;
   }
   grid.innerHTML = cpFaces.map((f) => `
-    <button class="coverpick-item${f.is_cover ? " current" : ""}" data-fid="${f.id}">
+    <button class="coverpick-item${f.is_cover ? " current" : ""}${cpSplitSel.has(f.id) ? " splitsel" : ""}" data-fid="${f.id}">
       ${f.crop_url ? `<img loading="lazy" decoding="async" src="${f.crop_url}" alt="" onerror="coverPickImgError(this)">` : '<div style="width:100%;aspect-ratio:1;background:var(--panel2)"></div>'}
       ${f.is_cover ? '<div class="cp-check">✓</div>' : ""}
     </button>`).join("");
   grid.querySelectorAll(".coverpick-item").forEach((item) => item.addEventListener("click", async () => {
     const faceId = +item.dataset.fid;
+    if (cpSplitMode) {
+      if (cpSplitSel.has(faceId)) cpSplitSel.delete(faceId); else cpSplitSel.add(faceId);
+      item.classList.toggle("splitsel", cpSplitSel.has(faceId));
+      item.setAttribute("aria-pressed", cpSplitSel.has(faceId) ? "true" : "false");
+      _paintSplitBar();
+      return;
+    }
     try {
       const r = await api(`/api/people/${cpPersonId}/cover`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ face_id: faceId }) });
       toast("Cover photo updated.");
@@ -2481,7 +2547,51 @@ function coverPickImgError(img) {
     .catch(() => { cpFaces = []; renderCoverPicker(); });
 }
 
+let cpSplitMode = false;
+const cpSplitSel = new Set();
+
+function _paintSplitBar() {
+  const n = cpSplitSel.size;
+  $("#cpsplitcount").textContent = n ? `${n} face${n === 1 ? "" : "s"} selected` : "Tap the faces that are not this person.";
+  $("#cpsplitgo").disabled = n === 0;
+}
+
+function _setSplitMode(on) {
+  cpSplitMode = on;
+  cpSplitSel.clear();
+  $("#cpsplit").setAttribute("aria-pressed", on ? "true" : "false");
+  $("#cpsplit").textContent = on ? "Cancel split" : "Split…";
+  $("#cpsplitbar").hidden = !on;
+  $("#coverpick").classList.toggle("splitting", on);
+  $("#cpsplitname").value = "";
+  _paintSplitBar();
+  if (cpFaces.length) renderCoverPicker();
+}
+
+$("#cpsplit").addEventListener("click", () => _setSplitMode(!cpSplitMode));
+$("#cpsplitgo").addEventListener("click", async () => {
+  if (!cpSplitSel.size || !cpPersonId) return;
+  const btn = $("#cpsplitgo");
+  btn.disabled = true;
+  try {
+    const name = $("#cpsplitname").value.trim();
+    const r = await api(`/api/people/${cpPersonId}/split`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ face_ids: [...cpSplitSel], ...(name ? { name } : {}) }),
+    });
+    cpFaces = cpFaces.filter((f) => !cpSplitSel.has(f.id));
+    toast(`Moved ${r.moved} face${r.moved === 1 ? "" : "s"} to ${name ? `“${name}”` : "a new person"}.`);
+    _setSplitMode(false);
+    if (state.view === "people") loadPeople(peopleQ);
+  } catch (e) {
+    toast("Split failed: " + e.message);
+    btn.disabled = false;
+  }
+});
+
 function closeCoverPicker() {
+  if (cpSplitMode) _setSplitMode(false);
   $("#coverpick").classList.remove("open");
   cpPersonId = null;
   cpFaces = [];
@@ -2635,7 +2745,7 @@ async function mergeSelectedSimilar() {
       return;
     }
     closeSimilarPeople();
-    toast(`Merged ${r.merged_count} people into "${$("#sptargetname").textContent}". Auto-tagged ${r.assigned_similar || 0} faces.`);
+    toast(`Merged ${r.merged_count} people into "${$("#sptargetname").textContent}". Auto-tagged ${r.assigned_similar || 0} faces.`, _undoAction(r.undo_id));
     refreshAfterBatchMerge(spTargetId, sourceIds, r);
   } catch (e) {
     toast("Error: " + e.message);

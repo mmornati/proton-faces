@@ -85,7 +85,10 @@ Authentication is via `Authorization: Bearer <token>`. Get a token from `POST /a
 | GET | `/api/people/{id}/map` | read | Per-person map markers |
 | GET | `/api/people/duplicates?threshold=0.40&limit=50` | read | Suggested merges |
 | POST | `/api/people/{id}/name` | write | Rename (auto-merges if name exists) |
-| POST | `/api/people/{src}/merge` | write | Explicit merge `{target_id}` |
+| POST | `/api/people/{src}/merge` | write | Explicit merge `{target_id}`; returns `undo_id` |
+| GET | `/api/people/merges?limit=20` | read | Merges of the last 30 days that can be undone |
+| POST | `/api/people/merges/{id}/undo` | write | Undo a merge; `409` when it can no longer be undone |
+| POST | `/api/people/{id}/split` | write | Move `{face_ids, name}` to a new person; returns `{new_person_id, moved}` |
 | GET | `/api/faces/unassigned?limit=500` | read | The unassigned queue |
 | GET | `/api/faces/{id}/crop` | bearer or signed URL (binary) | Face-crop JPEG |
 | GET | `/api/faces/{id}/suggest?limit=5` | read | Ranked "who might this be" people (face→person-mean-embedding similarity) |

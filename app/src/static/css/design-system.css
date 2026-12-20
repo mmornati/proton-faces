@@ -694,3 +694,22 @@ body.selecting .card img { cursor: pointer; }
   #btn-filter .lbl { display: none; }
   .fchip button { width: 30px; height: 30px; }
 }
+
+/* ----- Merge undo / split ----- */
+.toast .toastaction { margin-left: 6px; padding: 4px 10px; border: 0; border-radius: var(--radius-xs); background: var(--accent-soft); color: var(--accent-strong); font-weight: 700; cursor: pointer; }
+.recentmerges { margin: 0 0 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel); }
+.recentmerges > summary { padding: 10px 14px; cursor: pointer; font-weight: 650; font-size: 14px; }
+#recentmergelist { padding: 0 14px 10px; display: flex; flex-direction: column; gap: 6px; }
+.rmrow { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0; border-top: 1px solid var(--border); font-size: 13px; }
+.rmrow .rmmeta { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+#cpsplitbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--accent-soft); font-size: 13px; }
+#cpsplitbar[hidden] { display: none; }
+#cpsplitbar #cpsplitname { flex: 1 1 140px; min-width: 0; }
+#coverpick.splitting .coverpick-item.current { outline: none; }
+#coverpick.splitting .coverpick-item .cp-check { display: none; }
+.coverpick-item.splitsel { outline: 3px solid var(--bad); outline-offset: -3px; }
+.coverpick-item.splitsel img { opacity: .75; }
+@media (max-width: 940px) {
+  #cpsplitbar input, #cpsplitbar button { min-height: 40px; font-size: 16px; }
+  .rmrow button { min-height: 40px; }
+}
