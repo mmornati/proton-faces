@@ -20,6 +20,7 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 
 ### Added
 
+- **Search in French (and 50+ other languages)** — text queries go through a multilingual encoder distilled into CLIP's space (`clip-ViT-B-32-multilingual-v1`, int8 ONNX, pinned and checksummed), so "chien sur la plage" works without re-indexing. `SEARCH_MULTILINGUAL=0` restores the English-only encoder.
 - **Select several photos at once** — a check on each card (long-press on phones), Shift+click for a range; the bar at the bottom favorites, archives / unarchives, tags or downloads them all. Backed by `POST /api/photos/bulk`.
 - **Combined filters** — a Filters panel next to search narrows the grid (or a text search) by people (photos with *all* of them, e.g. two people together), place, tag, a month range and favorites. `GET /api/photos` and `GET /api/search` accept `person` (repeatable), `place`, `tag`, `date_from`, `date_to`, `only_favorites` together.
 - **Undo a merge** — every merge (explicit, rename, merge-all, suggested) returns an `undo_id`; the toast has an **Undo** button and a **Recent merges** list on the People page keeps the last 30 days. Undo restores the person, moves its faces back and unassigns the faces auto-tagging added because of the merge.

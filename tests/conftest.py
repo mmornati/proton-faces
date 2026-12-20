@@ -105,6 +105,9 @@ def _reset_module_state():
         clip._sess_vision = None
         clip._sess_text = None
         clip._tokenizer = None
+        clip._sess_mtext = None
+        clip._mtokenizer = None
+        clip._mproj = None
     except ImportError:
         pass
     try:

@@ -73,6 +73,21 @@ _ = txt.run(None, {"input_ids": ids})[0]
 print("clip onnx models baked")
 PY
 
+# Multilingual text encoder for search (French, German, Italian, Spanish… —
+# 50+ languages): sentence-transformers/clip-ViT-B-32-multilingual-v1, a
+# DistilBERT student distilled into the CLIP ViT-B-32 text space, so it reuses
+# the image embeddings above. int8-quantised ONNX export (135 MB; scores match
+# the fp32 export to 3 decimals) + its mean-pool -> 768x512 projection weights.
+# Pinned to commit 58edf8cada9e398793dca955574a48cbb7f18be2; verified against
+# models.sha256. Disable at runtime with SEARCH_MULTILINGUAL=0.
+RUN mkdir -p /models/mclip \
+    && curl -fsSL -o /models/mclip/model.onnx \
+        https://huggingface.co/sentence-transformers/clip-ViT-B-32-multilingual-v1/resolve/58edf8cada9e398793dca955574a48cbb7f18be2/onnx/model_qint8_arm64.onnx \
+    && curl -fsSL -o /models/mclip/tokenizer.json \
+        https://huggingface.co/sentence-transformers/clip-ViT-B-32-multilingual-v1/resolve/58edf8cada9e398793dca955574a48cbb7f18be2/tokenizer.json \
+    && curl -fsSL -o /models/mclip/dense.safetensors \
+        https://huggingface.co/sentence-transformers/clip-ViT-B-32-multilingual-v1/resolve/58edf8cada9e398793dca955574a48cbb7f18be2/2_Dense/model.safetensors
+
 # InsightFace buffalo_l. The upstream `ensure_available` auto-download points at
 # an http://d1gsb2o3ihr2l5.cloudfront.net URL that no longer resolves (DNS
 # failure), and is not checksum-verifiable. Instead we pull the immutable
