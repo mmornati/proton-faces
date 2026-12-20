@@ -2353,11 +2353,16 @@ def map_markers(limit: int = 1000, q: str | None = None) -> list[sqlite3.Row]:
 
 def done_photos(limit: int = 200, offset: int = 0, before: int | None = None,
                 only_favorites: bool = False, include_archived: bool = True,
-                user_id: int | None = None) -> list[sqlite3.Row]:
+                user_id: int | None = None, after: int | None = None) -> list[sqlite3.Row]:
     """Indexed photos with thumbnails, newest first.
 
     `before` optionally restricts to photos captured at or before the given
     epoch timestamp (used as a date-anchor jump).
+
+    `after` returns the photos captured strictly after the given timestamp,
+    paged from the closest one outwards (offset counts from `after`), but
+    still returned newest first. The grid uses it to scroll back up towards
+    today after a date jump.
 
     `only_favorites=True` returns only photos the given user has favorited
     (used by the Favorites view). `include_archived=False` hides archived
@@ -2387,6 +2392,11 @@ def done_photos(limit: int = 200, offset: int = 0, before: int | None = None,
     if before is not None:
         sql += " AND capture_time <= ?"
         params.append(before)
+    if after is not None:
+        sql += " AND capture_time > ? ORDER BY capture_time ASC LIMIT ? OFFSET ?"
+        params += [after, limit, offset]
+        with get_conn() as conn:
+            return conn.execute(sql, params).fetchall()[::-1]
     sql += " ORDER BY capture_time DESC LIMIT ? OFFSET ?"
     params += [limit, offset]
     with get_conn() as conn:
@@ -2585,13 +2595,14 @@ def memories_for_today(month: int, day: int, limit: int = 200) -> list[sqlite3.R
 def photo_anchors(limit: int = 500) -> list[sqlite3.Row]:
     """Group done-with-thumb photos by year-month for the date rail.
 
-    Returns rows (ym, first_ts) where ym is 'YYYY-MM' and first_ts is the
-    largest capture_time in that month (the newest photo of the month).
+    Returns rows (ym, first_ts, n) where ym is 'YYYY-MM', first_ts is the
+    largest capture_time in that month (the newest photo of the month) and n
+    the number of photos in it (the scrubber sizes each month by it).
     """
     with get_conn() as conn:
         return conn.execute(
             "SELECT substr(date(capture_time, 'unixepoch'), 1, 7) AS ym, "
-            "       MAX(capture_time) AS first_ts "
+            "       MAX(capture_time) AS first_ts, COUNT(*) AS n "
             "FROM photos INDEXED BY idx_photos_ym "
             "WHERE status='done' AND thumb_path IS NOT NULL AND thumb_path != '' "
             "  AND capture_time IS NOT NULL "
