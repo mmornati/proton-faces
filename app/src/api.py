@@ -189,6 +189,7 @@ from api_routes_photos import (  # noqa: F401  (re-exported for tests)
     api_album_photos,
     api_albums,
     api_archived_photos,
+    api_bulk_photos,
     api_duplicates,
     api_get_tags,
     api_map,

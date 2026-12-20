@@ -20,6 +20,9 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 
 ### Added
 
+- **Select several photos at once** — a check on each card (long-press on phones), Shift+click for a range; the bar at the bottom favorites, archives / unarchives, tags or downloads them all. Backed by `POST /api/photos/bulk`.
+- **Download the original** from the photo detail view (`GET /api/photos/{uid}/full?download=1` sends the original file name).
+
 - **Optional OpenTelemetry metrics** — `app` and `indexer` export request, search, model-load, photo and per-job metrics over OTLP/HTTP when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. Off by default. See [Observability](reference/observability.md).
 - **User-selectable person cover photo** — the "main photo" shown on each People card is no longer stuck at "highest-confidence crop". A **Set photo** button on each card opens a face-crop grid picker; a **Set as cover** action is also available from the face popover in photo detail. Backed by `GET /api/people/{id}/faces` and `POST /api/people/{id}/cover`.
 - **MkDocs documentation site** with dark-slate + amber Material theme, deployed to GitHub Pages ([docs site](https://mmornati.github.io/proton-faces/)).

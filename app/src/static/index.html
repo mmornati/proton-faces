@@ -129,6 +129,7 @@
     <button id="dfav" class="secondary dbtn" aria-pressed="false" aria-label="Favorite" title="Favorite"><svg class="i-star" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/></svg></button>
     <button id="darch" class="secondary dbtn" aria-pressed="false" aria-label="Archive" title="Archive"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8"/><path d="M2 4h20v4H2z"/><path d="M10 12h4"/></svg><span class="lbl" id="darch-lbl">Archive</span></button>
     <button id="dfull" class="secondary dbtn" aria-label="View full resolution"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><span class="lbl">Full resolution</span></button>
+    <button id="ddl" class="secondary dbtn" aria-label="Download original" title="Download original"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg><span class="lbl">Download</span></button>
   </div>
   <div id="detailbody">
     <div id="detailimgwrap">
@@ -676,7 +677,15 @@ function hideLoader() {
 function _bindGridDelegation(el) {
   if (el.dataset.gridBound) return;
   el.dataset.gridBound = "1";
+  _bindLongPress(el);
   el.addEventListener("click", async (e) => {
+    const sel = e.target.closest(".selbtn");
+    if (sel && el.contains(sel)) { e.stopPropagation(); _toggleSel(sel.dataset.uid, e.shiftKey); return; }
+    if (_suppressClick) { _suppressClick = false; e.stopPropagation(); return; }
+    if (_sel.size) {
+      const simg = e.target.closest(".card img");
+      if (simg && el.contains(simg) && simg.dataset.uid) { e.stopPropagation(); _toggleSel(simg.dataset.uid, e.shiftKey); return; }
+    }
     const star = e.target.closest(".starbtn");
     if (star && el.contains(star)) {
       e.stopPropagation();
@@ -706,7 +715,7 @@ function renderPhotos(list, append) {
     el.innerHTML = '<div class="empty">No photos yet — the indexer is probably still downloading thumbnails.</div>';
     return;
   }
-  if (!append) _gridMonth = null;
+  if (!append) { _gridMonth = null; _clearSel(); }
   const html = _gridHtml(list);
   if (!append) {
     el.innerHTML = `<div class="grid">${html}</div>`;
@@ -756,12 +765,188 @@ function _gridHtml(list) {
 const _STAR_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/></svg>';
 const _PLAY_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.2v13.6a.8.8 0 0 0 1.2.7l11-6.8a.8.8 0 0 0 0-1.4l-11-6.8A.8.8 0 0 0 8 5.2z"/></svg>';
 
+// ----- Multi-select (grid) -----
+// Click a card's check (or long-press it on touch) to start selecting; while
+// anything is selected a click on a photo toggles it, Shift+click selects a
+// range, Esc clears. The bar at the bottom applies one action to all of them.
+const _CHECK_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+const _sel = new Set();
+let _selAnchor = null;
+let _suppressClick = false;
+const DOWNLOAD_MAX = 50;
+
+function _gridUids() {
+  return [...document.querySelectorAll("#view .card img[data-uid]")].map((i) => i.dataset.uid);
+}
+
+function _paintSel(uid) {
+  document.querySelectorAll(`#view .selbtn[data-uid="${CSS.escape(uid)}"]`).forEach((b) => {
+    const on = _sel.has(uid);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+    b.closest(".card")?.classList.toggle("selected", on);
+  });
+}
+
+function _toggleSel(uid, range) {
+  if (range && _selAnchor && _selAnchor !== uid) {
+    const all = _gridUids();
+    const a = all.indexOf(_selAnchor), b = all.indexOf(uid);
+    if (a >= 0 && b >= 0) {
+      for (const u of all.slice(Math.min(a, b), Math.max(a, b) + 1)) { _sel.add(u); _paintSel(u); }
+      _selAnchor = uid;
+      _renderSelBar();
+      return;
+    }
+  }
+  if (_sel.has(uid)) _sel.delete(uid); else _sel.add(uid);
+  _selAnchor = uid;
+  _paintSel(uid);
+  _renderSelBar();
+}
+
+function _clearSel() {
+  if (!_sel.size) return;
+  const was = [..._sel];
+  _sel.clear();
+  _selAnchor = null;
+  was.forEach(_paintSel);
+  _renderSelBar();
+}
+
+function _bindLongPress(el) {
+  let timer = null, sx = 0, sy = 0;
+  const cancel = () => { if (timer) { clearTimeout(timer); timer = null; } };
+  el.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "mouse") return;
+    const img = e.target.closest(".card img");
+    if (!img || !img.dataset.uid) return;
+    sx = e.clientX; sy = e.clientY;
+    cancel();
+    timer = setTimeout(() => {
+      timer = null;
+      _suppressClick = true;
+      if (navigator.vibrate) { try { navigator.vibrate(15); } catch (err) {} }
+      _toggleSel(img.dataset.uid, false);
+    }, 450);
+  });
+  el.addEventListener("pointermove", (e) => {
+    if (timer && (Math.abs(e.clientX - sx) > 10 || Math.abs(e.clientY - sy) > 10)) cancel();
+  });
+  ["pointerup", "pointercancel", "pointerleave"].forEach((t) => el.addEventListener(t, cancel));
+  el.addEventListener("contextmenu", (e) => { if (e.target.closest(".card img") && _suppressClick) e.preventDefault(); });
+}
+
+function _selBar() {
+  let bar = $("#selbar");
+  if (bar) return bar;
+  bar = document.createElement("div");
+  bar.id = "selbar";
+  bar.setAttribute("role", "toolbar");
+  bar.setAttribute("aria-label", "Selected photos");
+  bar.hidden = true;
+  bar.innerHTML = `
+    <button type="button" class="selclose" id="selclear" title="Clear selection (Esc)" aria-label="Clear selection">&times;</button>
+    <span id="selcount" aria-live="polite"></span>
+    <span class="selactions">
+      <button type="button" class="secondary" id="selfav" data-write>Favorite</button>
+      <button type="button" class="secondary" id="selarch" data-write>Archive</button>
+      <input type="text" id="seltag" placeholder="Add tag…" aria-label="Add a tag to the selected photos" data-write>
+      <button type="button" class="secondary" id="seldl">Download</button>
+    </span>`;
+  document.body.appendChild(bar);
+  $("#selclear").onclick = _clearSel;
+  $("#selfav").onclick = () => _bulk({ favorited: true }, "Added to favorites");
+  $("#selarch").onclick = () => {
+    const unarchive = (state.photoSource || {}).type === "archive";
+    _bulk({ archived: !unarchive }, unarchive ? "Restored from archive" : "Archived", true);
+  };
+  $("#seltag").addEventListener("keydown", (e) => {
+    if (e.key !== "Enter") return;
+    const t = e.target.value.trim();
+    if (!t) return;
+    e.target.value = "";
+    _bulk({ add_tags: [t] }, `Tagged “${t}”`);
+  });
+  $("#seldl").onclick = _downloadSel;
+  return bar;
+}
+
+function _renderSelBar() {
+  const bar = _selBar();
+  const n = _sel.size;
+  bar.hidden = n === 0;
+  document.body.classList.toggle("selecting", n > 0);
+  if (!n) return;
+  $("#selcount").textContent = n === 1 ? "1 selected" : `${n} selected`;
+  const canWrite = !(_me && _me.role === "read");
+  bar.querySelectorAll("[data-write]").forEach((b) => { b.hidden = !canWrite; });
+  $("#selarch").textContent = (state.photoSource || {}).type === "archive" ? "Unarchive" : "Archive";
+}
+
+async function _bulk(change, done, removeFromGrid) {
+  const uids = [..._sel];
+  try {
+    for (let i = 0; i < uids.length; i += 500) {
+      await api("/api/photos/bulk", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ uids: uids.slice(i, i + 500), ...change }),
+      });
+    }
+  } catch (e) { toast("Failed: " + e.message); return; }
+  if (change.favorited !== undefined) {
+    for (const u of uids) {
+      const row = state.photos.find((x) => x.uid === u);
+      if (row) row.favorited_by_me = change.favorited;
+      document.querySelectorAll(`#view .starbtn[data-uid="${CSS.escape(u)}"]`).forEach((b) => {
+        b.classList.toggle("on", change.favorited);
+        b.setAttribute("aria-pressed", change.favorited ? "true" : "false");
+        b.closest(".card")?.classList.toggle("favorited", change.favorited);
+      });
+    }
+  }
+  if (removeFromGrid) {
+    const gone = new Set(uids);
+    document.querySelectorAll("#view .card img[data-uid]").forEach((img) => {
+      if (gone.has(img.dataset.uid)) img.closest(".card").remove();
+    });
+    state.photos = state.photos.filter((x) => !gone.has(x.uid));
+  }
+  toast(`${done} · ${uids.length} photo${uids.length === 1 ? "" : "s"}`);
+  _clearSel();
+}
+
+async function _downloadSel() {
+  const uids = [..._sel].slice(0, DOWNLOAD_MAX);
+  if (_sel.size > DOWNLOAD_MAX) toast(`Downloading the first ${DOWNLOAD_MAX} photos`);
+  const paths = uids.map((u) => `/api/photos/${u}/full`);
+  const signed = await _signPaths(paths);
+  for (const p of paths) {
+    const href = signed[p] || p;
+    const a = document.createElement("a");
+    a.href = href + (href.includes("?") ? "&" : "?") + "download=1";
+    a.download = "";
+    a.rel = "noopener";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    await new Promise((r) => setTimeout(r, 400));
+  }
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || !_sel.size) return;
+  if ($("#detail") && $("#detail").classList.contains("open")) return;
+  _clearSel();
+});
+
 function cardHtml(p) {
   const isVideo = p.kind === "video";
   const dur = isVideo && p.duration_sec ? fmtDuration(p.duration_sec) : "";
   return `
-    <div class="card${isVideo ? " video" : ""}${p.favorited_by_me ? " favorited" : ""}${p.archived ? " archived" : ""}">
+    <div class="card${isVideo ? " video" : ""}${p.favorited_by_me ? " favorited" : ""}${p.archived ? " archived" : ""}${_sel.has(p.uid) ? " selected" : ""}">
       <img loading="lazy" src="${p.thumb_url}" data-uid="${esc(p.uid)}" alt="">
+      <button class="selbtn" data-uid="${esc(p.uid)}" title="Select" aria-label="Select" aria-pressed="${_sel.has(p.uid) ? "true" : "false"}">${_CHECK_SVG}</button>
       ${isVideo ? `<div class="playbadge" aria-label="Video">${_PLAY_SVG}</div>${dur ? `<div class="duration">${esc(dur)}</div>` : ""}` : ""}
       <button class="starbtn${p.favorited_by_me ? " on" : ""}" data-uid="${esc(p.uid)}" title="Favorite" aria-label="Favorite" aria-pressed="${p.favorited_by_me ? "true" : "false"}">${_STAR_SVG}</button>
       ${p.face_count > 0 ? `<button class="facebadge" data-uid="${esc(p.uid)}">${p.face_count === 1 ? "1 face" : p.face_count + " faces"}</button>` : ""}
@@ -959,6 +1144,16 @@ async function openDetail(uid) {
   _paintFaceToggle();
   $("#dfull").onclick = () => openLightbox(uid, meta?.kind, meta);
   $("#dplay").onclick = () => startSlideshow(uid);
+  $("#ddl").onclick = async () => {
+    const path = `/api/photos/${uid}/full`;
+    const href = (await _signPaths([path]))[path] || path;
+    const a = document.createElement("a");
+    a.href = href + (href.includes("?") ? "&" : "?") + "download=1";
+    a.download = "";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
   let meta;
   try {
     const cached = _metaCache.get(uid);

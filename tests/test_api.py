@@ -1096,6 +1096,35 @@ class TestPhotos:
         r = client.get("/api/photos", params={"include_archived": True}, headers=headers)
         assert {p["uid"] for p in r.json()["photos"]} == {"p1", "p2"}
 
+    def test_bulk_favorite_archive_and_tags(self, client, password_hash):
+        _seed_user(password_hash=password_hash)
+        for uid in ("a", "b", "c"):
+            _seed_done_photo(uid, tags=["old"])
+        headers = _bearer(client)
+        r = client.post("/api/photos/bulk", json={
+            "uids": ["a", "b", "nope", "a"], "favorited": True, "archived": True,
+            "add_tags": ["Mer"], "remove_tags": ["old"],
+        }, headers=headers)
+        assert r.status_code == 200
+        assert r.json() == {"updated": 2, "missing": 1}
+        uid = store.get_user_by_username("admin")["id"]
+        assert store.is_favorite(uid, "a") and store.is_favorite(uid, "b")
+        assert not store.is_favorite(uid, "c")
+        assert store.get_tags("a") == ["mer"] and store.get_tags("c") == ["old"]
+        assert {p["uid"] for p in client.get("/api/photos/archived", headers=headers).json()["photos"]} == {"a", "b"}
+
+    def test_bulk_validation_and_role(self, client, password_hash):
+        _seed_user(password_hash=password_hash)
+        _seed_user("reader", "read", password_hash)
+        headers = _bearer(client)
+        assert client.post("/api/photos/bulk", json={"uids": []}, headers=headers).status_code == 400
+        assert client.post("/api/photos/bulk", json={"uids": ["a"]}, headers=headers).status_code == 400
+        too_many = {"uids": [f"u{i}" for i in range(501)], "archived": True}
+        assert client.post("/api/photos/bulk", json=too_many, headers=headers).status_code == 400
+        reader = _bearer(client, "reader")
+        assert client.post("/api/photos/bulk", json={"uids": ["a"], "archived": True},
+                           headers=reader).status_code == 403
+
     def test_patch_photo_favorite_archive(self, client, password_hash):
         _seed_user(password_hash=password_hash)
         _seed_done_photo("p1")
@@ -1243,6 +1272,19 @@ class TestPhotos:
         r = client.get("/api/photos/p1/full", headers=_bearer(client))
         assert r.status_code == 200
         assert r.headers["content-type"] == "image/jpeg"
+
+    def test_full_photo_download_sets_attachment_name(self, client, monkeypatch, password_hash):
+        _seed_user(password_hash=password_hash)
+        _seed_done_photo("p1", name='Été "plage".jpg')
+        monkeypatch.setattr(bridge_client, "_bridge", CustomFullBridge(FakeResp(b"\xff\xd8\xff" + b"x" * 10)))
+        headers = _bearer(client)
+        r = client.get("/api/photos/p1/full", params={"download": 1}, headers=headers)
+        assert r.status_code == 200
+        cd = r.headers["content-disposition"]
+        assert cd.startswith('attachment; filename="_t_ _plage_.jpg"')
+        assert "filename*=UTF-8''%C3%89t%C3%A9%20_plage_.jpg" in cd
+        r = client.get("/api/photos/p1/full", headers=headers)
+        assert "content-disposition" not in r.headers
 
     def test_full_photo_cached_after_first_fetch(self, client, monkeypatch, password_hash):
         _seed_user(password_hash=password_hash)
