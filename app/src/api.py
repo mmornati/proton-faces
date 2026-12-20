@@ -180,10 +180,13 @@ from api_routes_people import (  # noqa: F401  (re-exported for tests)
     api_person_map,
     api_person_photos,
     api_photo_faces,
+    api_recent_merges,
     api_rename_person,
     api_set_person_cover,
+    api_split_person,
     api_unassign_face,
     api_unassigned_faces,
+    api_undo_merge,
 )
 from api_routes_people import router as _people_router
 from api_routes_photos import (  # noqa: F401  (re-exported for tests)

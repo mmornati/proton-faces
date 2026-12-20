@@ -1857,6 +1857,86 @@ class TestBinaryEndpointAuth:
         assert store.get_person(pa) is None
         assert store.get_person(pb)["face_count"] == 2
 
+    def test_merge_can_be_undone(self, client, password_hash):
+        _seed_user(password_hash=password_hash)
+        for uid in ("p1", "p2", "p3"):
+            _seed_done_photo(uid)
+        fa1, fa2 = _seed_face("p1"), _seed_face("p2")
+        fb = _seed_face("p3")
+        pa = store.create_person(name="Alice", cover_uid="p1", cover_face_id=fa1)
+        pb = store.create_person(name=None, cover_uid=None, cover_face_id=None)
+        for f in (fa1, fa2):
+            store.assign_face_person(f, pa)
+        store.assign_face_person(fb, pb)
+        headers = _bearer(client)
+        r = client.post(f"/api/people/{pa}/merge", json={"target_id": pb}, headers=headers)
+        undo_id = r.json()["undo_id"]
+        assert store.get_person(pb)["name"] == "Alice"
+        merges = client.get("/api/people/merges", headers=headers).json()["merges"]
+        assert merges[0]["id"] == undo_id and merges[0]["source_names"] == ["Alice"]
+        assert merges[0]["face_count"] == 2
+
+        r = client.post(f"/api/people/merges/{undo_id}/undo", headers=headers)
+        assert r.status_code == 200 and r.json()["restored"] == [pa]
+        restored = store.get_person(pa)
+        assert restored["name"] == "Alice" and restored["face_count"] == 2
+        target = store.get_person(pb)
+        assert target["face_count"] == 1 and target["name"] is None and target["cover_face_id"] is None
+        assert client.post(f"/api/people/merges/{undo_id}/undo", headers=headers).status_code == 409
+        assert client.get("/api/people/merges", headers=headers).json()["merges"] == []
+
+    def test_undo_merge_all_reverts_propagated_faces(self, client, monkeypatch, password_hash):
+        _seed_user(password_hash=password_hash)
+        for uid in ("p1", "p2", "p3", "p4"):
+            _seed_done_photo(uid)
+        f1, f2, f3, loose = (_seed_face(u) for u in ("p1", "p2", "p3", "p4"))
+        t = store.create_person(name="T", cover_uid="p1", cover_face_id=f1)
+        a = store.create_person(name=None, cover_uid=None)
+        b = store.create_person(name=None, cover_uid=None)
+        store.assign_face_person(f1, t)
+        store.assign_face_person(f2, a)
+        store.assign_face_person(f3, b)
+
+        def fake_propagate(target_id):
+            store.assign_face_person(loose, target_id)
+            return 1
+
+        monkeypatch.setattr(api, "_merge_propagate", fake_propagate)
+        headers = _bearer(client)
+        r = client.post(f"/api/people/{t}/merge_all", json={"source_ids": [a, b]}, headers=headers)
+        undo_id = r.json()["undo_id"]
+        assert store.get_person(t)["face_count"] == 4
+        assert client.post(f"/api/people/merges/{undo_id}/undo", headers=headers).status_code == 200
+        assert store.get_person(t)["face_count"] == 1
+        assert store.get_person(a)["face_count"] == 1 and store.get_person(b)["face_count"] == 1
+        with store.get_conn() as c:
+            assert c.execute("SELECT person_id FROM faces WHERE id=?", (loose,)).fetchone()[0] is None
+
+    def test_split_person(self, client, password_hash):
+        _seed_user(password_hash=password_hash)
+        _seed_user("reader", "read", password_hash)
+        for uid in ("p1", "p2", "p3"):
+            _seed_done_photo(uid)
+        f1, f2, f3 = (_seed_face(u) for u in ("p1", "p2", "p3"))
+        p = store.create_person(name="Mix", cover_uid="p2", cover_face_id=f2)
+        other = store.create_person(name="Other", cover_uid=None)
+        for f in (f1, f2):
+            store.assign_face_person(f, p)
+        store.assign_face_person(f3, other)
+        headers = _bearer(client)
+        r = client.post(f"/api/people/{p}/split", json={"face_ids": [f2, f3], "name": "Zoé"}, headers=headers)
+        assert r.status_code == 200 and r.json()["moved"] == 1
+        new = store.get_person(r.json()["new_person_id"])
+        assert new["name"] == "Zoé" and new["face_count"] == 1 and new["cover_face_id"] == f2
+        src = store.get_person(p)
+        assert src["face_count"] == 1 and src["cover_face_id"] is None
+        assert store.get_person(other)["face_count"] == 1
+        assert client.post(f"/api/people/{p}/split", json={"face_ids": [f3]}, headers=headers).status_code == 400
+        assert client.post(f"/api/people/{p}/split", json={"face_ids": "x"}, headers=headers).status_code == 400
+        assert client.post("/api/people/99999/split", json={"face_ids": [f1]}, headers=headers).status_code == 404
+        assert client.post(f"/api/people/{p}/split", json={"face_ids": [f1]},
+                           headers=_bearer(client, "reader")).status_code == 403
+
     def test_merge_person_self(self, client, password_hash):
         _seed_user(password_hash=password_hash)
         _seed_done_photo("p1")

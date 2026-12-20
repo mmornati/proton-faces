@@ -225,6 +225,16 @@ CREATE TABLE IF NOT EXISTS pending_2fa (
 CREATE INDEX IF NOT EXISTS idx_pending_2fa_user ON pending_2fa(user_id);
 CREATE INDEX IF NOT EXISTS idx_pending_2fa_exp  ON pending_2fa(expires_at);
 
+-- Undo journal for people merges: what each merge moved, so it can be
+-- reverted from the UI. Rows older than MERGE_LOG_KEEP_SEC are dropped.
+CREATE TABLE IF NOT EXISTS merge_log (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at  INTEGER NOT NULL,
+    target_id   INTEGER NOT NULL,
+    data        TEXT NOT NULL      -- JSON: target_before, sources[], propagated[]
+);
+CREATE INDEX IF NOT EXISTS idx_merge_log_created ON merge_log(created_at);
+
 CREATE TABLE IF NOT EXISTS user_favorites (
     user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     photo_uid  TEXT    NOT NULL REFERENCES photos(uid) ON DELETE CASCADE,
@@ -1837,6 +1847,199 @@ def merge_people_bulk(source_ids: list[int], target_id: int) -> int:
     _recount_person(target_id)
     invalidate_embedding_cache()
     return merged
+
+
+def split_person(person_id: int, face_ids: list[int], name: str | None = None) -> tuple[int | None, int]:
+    """Move `face_ids` (those that belong to `person_id`) to a new person.
+
+    Returns (new_person_id, moved). Nothing is created when none of the
+    faces belongs to the person. The source person's cover is cleared when
+    its cover face moved, so it falls back to its best remaining face.
+    """
+    ids = sorted({int(f) for f in face_ids})
+    if not ids:
+        return None, 0
+    with get_conn() as conn:
+        owned: list[int] = []
+        for start in range(0, len(ids), _SQL_CHUNK):
+            chunk = ids[start : start + _SQL_CHUNK]
+            qmarks = ",".join("?" * len(chunk))
+            owned += [r[0] for r in conn.execute(
+                f"SELECT id FROM faces WHERE person_id=? AND id IN ({qmarks})", (person_id, *chunk))]
+        if not owned:
+            return None, 0
+        first = conn.execute(
+            "SELECT id, photo_uid FROM faces WHERE id IN (%s) ORDER BY confidence DESC LIMIT 1"
+            % ",".join("?" * min(len(owned), _SQL_CHUNK)), owned[:_SQL_CHUNK],
+        ).fetchone()
+        cur = conn.execute(
+            "INSERT INTO people (name, cover_uid, cover_face_id, created) VALUES (?,?,?,?)",
+            (name or None, first["photo_uid"], first["id"], int(time.time())),
+        )
+        new_id = int(cur.lastrowid)
+        for start in range(0, len(owned), _SQL_CHUNK):
+            chunk = owned[start : start + _SQL_CHUNK]
+            qmarks = ",".join("?" * len(chunk))
+            conn.execute(f"UPDATE faces SET person_id=? WHERE id IN ({qmarks})", (new_id, *chunk))
+        src = conn.execute("SELECT cover_face_id FROM people WHERE id=?", (person_id,)).fetchone()
+        if src and src["cover_face_id"] in set(owned):
+            conn.execute("UPDATE people SET cover_face_id=NULL, cover_uid=NULL WHERE id=?", (person_id,))
+    _recount_person(person_id)
+    _recount_person(new_id)
+    invalidate_embedding_cache()
+    return new_id, len(owned)
+
+
+MERGE_LOG_KEEP_SEC = 30 * 86400
+
+
+def snapshot_merge(target_id: int, source_ids: list[int]) -> dict:
+    """Capture what a merge of `source_ids` into `target_id` is about to change."""
+    with get_conn() as conn:
+        tgt = conn.execute(
+            "SELECT name, cover_uid, cover_face_id FROM people WHERE id=?", (target_id,)
+        ).fetchone()
+        target_faces = [r[0] for r in conn.execute("SELECT id FROM faces WHERE person_id=?", (target_id,))]
+        sources = []
+        for start in range(0, len(source_ids), _SQL_CHUNK):
+            chunk = [int(x) for x in source_ids[start : start + _SQL_CHUNK]]
+            qmarks = ",".join("?" * len(chunk))
+            rows = conn.execute(
+                f"SELECT id, name, cover_uid, cover_face_id, created FROM people WHERE id IN ({qmarks})", chunk
+            ).fetchall()
+            faces: dict[int, list[int]] = {}
+            for f in conn.execute(f"SELECT id, person_id FROM faces WHERE person_id IN ({qmarks})", chunk):
+                faces.setdefault(f["person_id"], []).append(f["id"])
+            for r in rows:
+                sources.append({
+                    "id": r["id"], "name": r["name"], "cover_uid": r["cover_uid"],
+                    "cover_face_id": r["cover_face_id"], "created": r["created"],
+                    "face_ids": faces.get(r["id"], []),
+                })
+    return {
+        "target_id": target_id,
+        "target_before": dict(tgt) if tgt else None,
+        "target_faces": target_faces,
+        "sources": sources,
+    }
+
+
+def record_merge(snapshot: dict) -> int | None:
+    """Journal a completed merge; returns the undo id (None when nothing merged)."""
+    sids = [src["id"] for src in snapshot["sources"]]
+    if not sids:
+        return None
+    before = set(snapshot["target_faces"])
+    moved = {f for src in snapshot["sources"] for f in src["face_ids"]}
+    now = int(time.time())
+    still = set(live_person_ids(sids))
+    merged = [src for src in snapshot["sources"] if src["id"] not in still]
+    if not merged:
+        return None
+    with get_conn() as conn:
+        after = {r[0] for r in conn.execute("SELECT id FROM faces WHERE person_id=?", (snapshot["target_id"],))}
+        data = {
+            "target_before": snapshot["target_before"],
+            "sources": merged,
+            # Unassigned faces the post-merge propagation pulled onto the target.
+            "propagated": sorted(after - before - moved),
+        }
+        conn.execute("DELETE FROM merge_log WHERE created_at < ?", (now - MERGE_LOG_KEEP_SEC,))
+        cur = conn.execute(
+            "INSERT INTO merge_log (created_at, target_id, data) VALUES (?, ?, ?)",
+            (now, snapshot["target_id"], json.dumps(data)),
+        )
+        return int(cur.lastrowid)
+
+
+def recent_merges(limit: int = 20) -> list[dict]:
+    """Newest merges that can still be undone."""
+    cutoff = int(time.time()) - MERGE_LOG_KEEP_SEC
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT m.id, m.created_at, m.target_id, m.data, p.name AS target_name "
+            "FROM merge_log m LEFT JOIN people p ON p.id = m.target_id "
+            "WHERE m.created_at >= ? ORDER BY m.id DESC LIMIT ?",
+            (cutoff, limit),
+        ).fetchall()
+    out = []
+    for r in rows:
+        data = json.loads(r["data"])
+        srcs = data.get("sources", [])
+        out.append({
+            "id": r["id"], "created_at": r["created_at"], "target_id": r["target_id"],
+            "target_name": r["target_name"],
+            "source_names": [src["name"] for src in srcs],
+            "source_count": len(srcs),
+            "face_count": sum(len(src["face_ids"]) for src in srcs),
+        })
+    return out
+
+
+class MergeUndoError(Exception):
+    pass
+
+
+def undo_merge(log_id: int) -> dict:
+    """Revert a journaled merge: recreate the source people and move their faces back.
+
+    Faces that were reassigned elsewhere since the merge stay where they are;
+    only faces still on the target move back. Raises MergeUndoError when the
+    entry is gone or the target person no longer exists.
+    """
+    with get_conn() as conn:
+        row = conn.execute("SELECT target_id, data FROM merge_log WHERE id=?", (log_id,)).fetchone()
+        if row is None:
+            raise MergeUndoError("merge not found (already undone or expired)")
+        target_id = row["target_id"]
+        if conn.execute("SELECT 1 FROM people WHERE id=?", (target_id,)).fetchone() is None:
+            raise MergeUndoError("the merged person no longer exists")
+        data = json.loads(row["data"])
+        restored: list[int] = []
+        for src in data.get("sources", []):
+            pid = src["id"]
+            if conn.execute("SELECT 1 FROM people WHERE id=?", (pid,)).fetchone() is None:
+                conn.execute(
+                    "INSERT INTO people (id, name, cover_uid, cover_face_id, created) VALUES (?, ?, ?, ?, ?)",
+                    (pid, src["name"], src["cover_uid"], src["cover_face_id"], src.get("created")),
+                )
+            else:
+                cur = conn.execute(
+                    "INSERT INTO people (name, cover_uid, cover_face_id, created) VALUES (?, ?, ?, ?)",
+                    (src["name"], src["cover_uid"], src["cover_face_id"], src.get("created")),
+                )
+                pid = int(cur.lastrowid)
+            ids = src.get("face_ids", [])
+            for start in range(0, len(ids), _SQL_CHUNK):
+                chunk = ids[start : start + _SQL_CHUNK]
+                qmarks = ",".join("?" * len(chunk))
+                conn.execute(
+                    f"UPDATE faces SET person_id=? WHERE person_id=? AND id IN ({qmarks})",
+                    (pid, target_id, *chunk),
+                )
+            restored.append(pid)
+        prop = data.get("propagated", [])
+        for start in range(0, len(prop), _SQL_CHUNK):
+            chunk = prop[start : start + _SQL_CHUNK]
+            qmarks = ",".join("?" * len(chunk))
+            conn.execute(
+                f"UPDATE faces SET person_id=NULL WHERE person_id=? AND id IN ({qmarks})",
+                (target_id, *chunk),
+            )
+        before = data.get("target_before") or {}
+        cur = conn.execute(
+            "SELECT name, cover_uid, cover_face_id FROM people WHERE id=?", (target_id,)
+        ).fetchone()
+        srcs = data.get("sources", [])
+        for col in ("name", "cover_uid", "cover_face_id"):
+            # Only undo a field the merge itself filled from a source.
+            if not before.get(col) and cur[col] and any(cur[col] == src.get(col) for src in srcs):
+                conn.execute(f"UPDATE people SET {col}=NULL WHERE id=?", (target_id,))
+        conn.execute("DELETE FROM merge_log WHERE id=?", (log_id,))
+    for pid in [target_id, *restored]:
+        _recount_person(pid)
+    invalidate_embedding_cache()
+    return {"target_id": target_id, "restored": restored}
 
 
 def face_ids_for_people(person_ids: list[int]) -> list[int]:

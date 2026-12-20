@@ -22,6 +22,8 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 
 - **Select several photos at once** — a check on each card (long-press on phones), Shift+click for a range; the bar at the bottom favorites, archives / unarchives, tags or downloads them all. Backed by `POST /api/photos/bulk`.
 - **Combined filters** — a Filters panel next to search narrows the grid (or a text search) by people (photos with *all* of them, e.g. two people together), place, tag, a month range and favorites. `GET /api/photos` and `GET /api/search` accept `person` (repeatable), `place`, `tag`, `date_from`, `date_to`, `only_favorites` together.
+- **Undo a merge** — every merge (explicit, rename, merge-all, suggested) returns an `undo_id`; the toast has an **Undo** button and a **Recent merges** list on the People page keeps the last 30 days. Undo restores the person, moves its faces back and unassigns the faces auto-tagging added because of the merge.
+- **Split a person** — the cover picker has a **Split** mode: tick the faces that belong to someone else and move them to a new person (`POST /api/people/{id}/split`).
 - **Download the original** from the photo detail view (`GET /api/photos/{uid}/full?download=1` sends the original file name).
 
 - **Optional OpenTelemetry metrics** — `app` and `indexer` export request, search, model-load, photo and per-job metrics over OTLP/HTTP when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. Off by default. See [Observability](reference/observability.md).

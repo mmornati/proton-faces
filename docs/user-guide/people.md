@@ -48,12 +48,24 @@ Either way the choice is stored as the person's `cover_face_id`; it survives re-
 | Merge two clusters | Click **Merge into…** on the source card | `POST /api/people/{src}/merge {"target_id":X}` |
 | Rename and merge | Name a cluster with an existing person's name | Same as naming — auto-merge |
 | Unassign a face | In a photo detail, click the face box | `POST /api/faces/{id}/unassign` |
+| Undo a merge | **Undo** on the toast, or **Recent merges** above the grid | `POST /api/people/merges/{id}/undo` |
+| Split a person | **Set photo** → **Split**, tick the faces, name the new person | `POST /api/people/{id}/split {"face_ids":[…],"name":"Bob"}` |
 
 !!! tip "Merged by mistake?"
 
-    Merging is one-way in the UI, but it can be undone from a pre-merge
-    backup — see [Recovering a merged person](../reference/troubleshooting.md#recovering-a-merged-person)
-    in the troubleshooting guide.
+    Every merge (explicit, by renaming, or from the suggested-merges strip) can be
+    undone for 30 days: click **Undo** on the confirmation toast, or open
+    **Recent merges** above the grid. Undo recreates the merged-away person with
+    its original id, moves its faces back, and unassigns the faces that
+    auto-tagging added because of the merge. Faces you have moved by hand since
+    then are left where they are. Merges older than 30 days can still be
+    recovered from a backup — see
+    [Recovering a merged person](../reference/troubleshooting.md#recovering-a-merged-person).
+
+!!! tip "Two people in one cluster?"
+
+    Open **Set photo** on the card, press **Split**, tick the faces that belong
+    to someone else, type their name and press **Move to new person**.
 
 ### Auto-tag propagation
 
@@ -101,7 +113,10 @@ The matrix multiply `X @ X.T` computes every pairwise cosine similarity at once.
 | `GET /api/people/{id}/map` | Clustered map markers for this person |
 | `GET /api/people/duplicates?threshold=0.40` | Suggested merges |
 | `POST /api/people/{id}/name` | Rename (auto-merges if name exists) |
-| `POST /api/people/{src}/merge` | Explicit merge |
+| `POST /api/people/{src}/merge` | Explicit merge (returns `undo_id`) |
+| `GET /api/people/merges` | Merges of the last 30 days that can be undone |
+| `POST /api/people/merges/{id}/undo` | Undo a merge (`409` if it can no longer be undone) |
+| `POST /api/people/{id}/split` | Move some faces to a new person `{"face_ids":[…],"name":"…"}` |
 | `POST /api/faces/{id}/person` | Assign a face to a person / create new |
 | `POST /api/faces/{id}/unassign` | Unassign a face from a person |
 | `GET /api/faces/unassigned` | The unassigned queue |
