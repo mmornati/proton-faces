@@ -8,6 +8,7 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 
 ### Added
 
+- `SEARCH_MODEL=siglip2` runs text search on Google's SigLIP 2 ViT-B/16, which is natively multilingual and about twice as precise as CLIP on French queries. The indexer re-embeds the library in the background, and search switches over once the new vectors are complete.
 - Search reads a city of your library in the query: "maison à Willems" ranks the houses among the photos taken in Willems, and "Willems" alone lists them by date. A **Place** chip shows the city and removes it with one click.
 - Search results can be sorted by date (newest or oldest first) as well as by best match.
 

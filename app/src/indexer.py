@@ -221,17 +221,19 @@ def _sidcar_write_face() -> None:
 
 
 def _sidcar_write_clip() -> None:
-    """Write the CLIP matrix sidecar from the current DB state, streamed."""
-    from store import read_snapshot
+    """Write the search model's CLIP matrix sidecar from the current DB state, streamed."""
+    from store import CLIP_TABLES, read_snapshot
 
+    model = settings.search_model
+    table = CLIP_TABLES[model]
     uids: list[str] = []
     with read_snapshot() as conn:
         mat = _sidcar_fill(
-            conn, "clip", "SELECT COUNT(*) FROM clips",
-            "SELECT photo_uid, embedding FROM clips", lambda _i, r: uids.append(r["photo_uid"]),
+            conn, "clip" if model == "clip" else f"clip_{model}", f"SELECT COUNT(*) FROM {table}",
+            f"SELECT photo_uid, embedding FROM {table}", lambda _i, r: uids.append(r["photo_uid"]),
         )
     if mat is not None:
-        write_clip_sidecar(uids, mat)
+        write_clip_sidecar(uids, mat, model)
 
 
 def _sync_config_path() -> Path:
@@ -1858,7 +1860,7 @@ def _clip_backfill_loop() -> None:
             n = 0
         if n:
             log.info("clip backfill: embedded %d photos", n)
-            time.sleep(5)
+            time.sleep(1)
         else:
             time.sleep(_CLIP_BACKFILL_IDLE_SEC)
 

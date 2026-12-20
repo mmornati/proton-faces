@@ -92,6 +92,7 @@ _stats_cache: tuple[float, dict] | None = None
 _stats_cache_lock = threading.Lock()
 
 _clip_cache: tuple[float, int, list[str], np.ndarray] | None = None
+_clip_cache_model: str | None = None  # the search model whose matrix _clip_cache holds
 _clip_cache_lock = threading.Lock()
 
 _bridge_health_cache: tuple[float, tuple[bool, bool]] | None = None

@@ -51,9 +51,10 @@ def api_search(q: str, limit: int = 60, offset: int = 0,
         out = api._search_results([(r["uid"], None, r) for r in rows], user.id)
         out["interpreted"] = interpreted
         return out
+    model = api._serving_model()
     try:
         with telemetry.search_timer("text", "embed"):
-            vec = api.embed_text(parsed.text)
+            vec = api.embed_text(parsed.text, model)
     except Exception as exc:
         log.warning("clip text embed failed: %s", exc)
         raise HTTPException(503, "CLIP model unavailable")
@@ -63,7 +64,7 @@ def api_search(q: str, limit: int = 60, offset: int = 0,
     elif person or place or tag or date_from is not None or date_to is not None or only_favorites:
         allowed = api.filtered_photo_uids(**filters)
     with telemetry.search_timer("text", "match"):
-        out = api._semantic_search(vec, limit, user.id, offset, allowed, sort)
+        out = api._semantic_search(vec, limit, user.id, offset, allowed, sort, model)
     if interpreted:
         out["interpreted"] = interpreted
     return out

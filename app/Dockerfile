@@ -1,7 +1,7 @@
 # proton-faces app image.
 #
 # ML model weights are baked in at build time so the container has no
-# runtime download step: InsightFace buffalo_l + OpenCLIP ViT-B-32.
+# runtime download step: InsightFace buffalo_l + OpenCLIP ViT-B-32 + SigLIP 2.
 #
 # Python version: the newest one onnxruntime ships wheels for. onnxruntime
 # has no source distribution, so a base image newer than its wheels fails at
@@ -88,6 +88,19 @@ RUN mkdir -p /models/mclip \
     && curl -fsSL -o /models/mclip/dense.safetensors \
         https://huggingface.co/sentence-transformers/clip-ViT-B-32-multilingual-v1/resolve/58edf8cada9e398793dca955574a48cbb7f18be2/2_Dense/model.safetensors
 
+# SigLIP 2 ViT-B/16 (Google, webli) for SEARCH_MODEL=siglip2: natively
+# multilingual image + text encoders in their own 768-d space. ONNX export by
+# immich-app, pinned to commit 5f3fc29104ebcf51e9d893af57604badd51a3ea6 and
+# verified against models.sha256. The text encoder's int8 step comes after the
+# checksum check below.
+RUN mkdir -p /models/siglip2 \
+    && curl -fsSL -o /models/siglip2/visual.onnx \
+        https://huggingface.co/immich-app/ViT-B-16-SigLIP2__webli/resolve/5f3fc29104ebcf51e9d893af57604badd51a3ea6/visual/model.onnx \
+    && curl -fsSL -o /models/siglip2/textual.fp32.onnx \
+        https://huggingface.co/immich-app/ViT-B-16-SigLIP2__webli/resolve/5f3fc29104ebcf51e9d893af57604badd51a3ea6/textual/model.onnx \
+    && curl -fsSL -o /models/siglip2/tokenizer.json \
+        https://huggingface.co/immich-app/ViT-B-16-SigLIP2__webli/resolve/5f3fc29104ebcf51e9d893af57604badd51a3ea6/textual/tokenizer.json
+
 # InsightFace buffalo_l. The upstream `ensure_available` auto-download points at
 # an http://d1gsb2o3ihr2l5.cloudfront.net URL that no longer resolves (DNS
 # failure), and is not checksum-verifiable. Instead we pull the immutable
@@ -104,6 +117,27 @@ RUN mkdir -p /models/insightface/models/buffalo_l \
 # downloads; a mismatch aborts the build (issue #50). The checksum file uses
 # paths relative to /models, so verify from there.
 RUN cd /models && sha256sum -c /app/models.sha256
+
+# SigLIP 2's text encoder is 1.1 GB, mostly its 256k-token Gemma vocabulary
+# table. Quantizing only that table (the Gather op) to int8 halves its RAM in
+# every app worker with no measurable loss (same retrieval scores on our
+# French benchmark); quantizing the whole model costs ~10 points, so the
+# matmuls stay fp32. onnx comes with insightface.
+RUN python - <<'PY'
+from onnxruntime.quantization import QuantType, quantize_dynamic
+quantize_dynamic("/models/siglip2/textual.fp32.onnx", "/models/siglip2/textual.onnx",
+                 weight_type=QuantType.QInt8, op_types_to_quantize=["Gather"])
+PY
+RUN rm /models/siglip2/textual.fp32.onnx \
+    && python - <<'PY'
+import numpy as np
+import onnxruntime as ort
+vis = ort.InferenceSession("/models/siglip2/visual.onnx", providers=["CPUExecutionProvider"])
+txt = ort.InferenceSession("/models/siglip2/textual.onnx", providers=["CPUExecutionProvider"])
+assert vis.run(None, {"image": np.zeros((1, 3, 224, 224), np.float32)})[0].shape == (1, 768)
+assert txt.run(None, {"text": np.zeros((1, 64), np.int32)})[0].shape == (1, 768)
+print("siglip2 onnx models baked")
+PY
 
 # Extract buffalo_l into the layout FaceAnalysis expects, then drop the zip.
 RUN unzip -o /models/insightface/models/buffalo_l.zip -d /models/insightface/models/buffalo_l/ \

@@ -99,12 +99,14 @@ from api_common import (  # noqa: F401  (re-exported for tests)
     _people_cache_put_locked,
     _photo_filters,
     _row_to_dict,
+    _search_index_state,
     _search_results,
     _semantic_search,
     _serve_face_crop,
     _serve_full,
     _serve_person_cover,
     _serve_thumb,
+    _serving_model,
     _set_refresh_cookie,
     _sign_if_needed,
     _single_user_photo,
@@ -252,6 +254,7 @@ from api_state import (  # noqa: F401  (re-exported for tests)
     _bridge_health_cache_lock,
     _clip_cache,
     _clip_cache_lock,
+    _clip_cache_model,
     _crop_lock,
     _dups_cache,
     _dups_cache_lock,
@@ -389,7 +392,7 @@ def warm_models() -> None:
         log.info("WARM_MODELS=0: skipping ML session warm-up")
         return
     for name, fn in (
-        ("clip", clip.warm_up_text),
+        ("clip", lambda: clip.warm_up_text(_serving_model())),
         ("insightface", faces.warm_up),
     ):
         try:

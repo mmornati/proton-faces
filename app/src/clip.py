@@ -14,12 +14,18 @@ distilled into the same embedding space as the CLIP ViT-B-32 text encoder, so
 "un chien sur la plage" lands next to "a dog on the beach" and the stored image
 embeddings need no re-indexing. Set SEARCH_MULTILINGUAL=0 to use the English
 CLIP text encoder instead; it is also the fallback when the files are missing.
+
+SEARCH_MODEL=siglip2 switches to Google's SigLIP 2 ViT-B/16 (immich-app ONNX
+export, in /models/siglip2): one natively multilingual model for both sides,
+768-d vectors in a space of their own, so the library is re-embedded. Every
+function below takes an optional ``model``; it defaults to the configured one.
 """
 from __future__ import annotations
 
 import json
 import logging
 import os
+import string
 import threading
 import time
 
@@ -48,6 +54,20 @@ _mtokenizer = None
 _mproj = None  # (512, 768) projection of the multilingual student
 
 _MSEQ = 128  # multilingual tokenizer truncation (queries are short)
+
+# SigLIP 2 (ViT-B-16-SigLIP2__webli): squash-resize to 224, mean = std = 0.5;
+# text lowercased without punctuation (open_clip "canonicalize"), Gemma
+# tokens + <eos>, right-padded with id 0 to 64, fed as int32.
+_SIG_SIZE = 224
+_SIG_SEQ = 64
+_SIG_PAD_ID = 0
+_SIG_FILES = ("visual.onnx", "textual.onnx", "tokenizer.json")
+_sess_svision = None
+_sess_stext = None
+_stokenizer = None
+_PUNCT = str.maketrans("", "", string.punctuation)
+
+EMBED_DIMS = {"clip": 512, "siglip2": 768}
 _MCLIP_FILES = ("model.onnx", "tokenizer.json", "dense.safetensors")
 
 
@@ -57,6 +77,71 @@ def _model_dir():
 
 def _mclip_dir():
     return settings.models_dir / "mclip"
+
+
+def _siglip_dir():
+    return settings.models_dir / "siglip2"
+
+
+def _model(model: str | None) -> str:
+    return model or settings.search_model
+
+
+def _siglip_session(name: str):
+    import onnxruntime as ort
+
+    return ort.InferenceSession(
+        str(_siglip_dir() / name), sess_options=_session_options(ort), providers=["CPUExecutionProvider"],
+    )
+
+
+def _load_siglip_vision():
+    global _sess_svision
+    if _sess_svision is not None:
+        return _sess_svision
+    with _lock:
+        if _sess_svision is None:
+            start = time.perf_counter()
+            _sess_svision = _siglip_session("visual.onnx")
+            telemetry.record_model_load("siglip2_vision", time.perf_counter() - start)
+            log.info("SigLIP 2 image encoder loaded")
+        return _sess_svision
+
+
+def _load_siglip_text():
+    global _sess_stext, _stokenizer
+    if _sess_stext is not None:
+        return _sess_stext, _stokenizer
+    with _lock:
+        if _sess_stext is None:
+            from tokenizers import Tokenizer
+
+            start = time.perf_counter()
+            tokenizer = Tokenizer.from_file(str(_siglip_dir() / "tokenizer.json"))
+            tokenizer.enable_truncation(max_length=_SIG_SEQ)
+            tokenizer.enable_padding(length=_SIG_SEQ, pad_id=_SIG_PAD_ID, pad_token="<pad>")
+            _stokenizer = tokenizer
+            _sess_stext = _siglip_session("textual.onnx")
+            telemetry.record_model_load("siglip2_text", time.perf_counter() - start)
+            log.info("SigLIP 2 text encoder loaded")
+        return _sess_stext, _stokenizer
+
+
+def _siglip_canonical(text: str) -> str:
+    return " ".join(text.lower().translate(_PUNCT).split())
+
+
+def _embed_text_siglip(text: str) -> np.ndarray:
+    sess, tokenizer = _load_siglip_text()
+    ids = np.array([tokenizer.encode(_siglip_canonical(text)).ids], dtype=np.int32)
+    out = sess.run(None, {"text": ids})[0]
+    return _l2norm(out).astype(np.float32)[0]
+
+
+def _preprocess_siglip(img: Image.Image) -> np.ndarray:
+    img = img.convert("RGB").resize((_SIG_SIZE, _SIG_SIZE), Image.Resampling.BICUBIC)
+    arr = (np.asarray(img, dtype=np.float32) / 255.0 - 0.5) / 0.5
+    return arr.transpose(2, 0, 1)[np.newaxis, ...]
 
 
 def multilingual_enabled() -> bool:
@@ -211,8 +296,12 @@ def unload() -> bool:
     session and finishes normally; the next call reloads.
     """
     global _sess_vision, _sess_text, _tokenizer, _sess_mtext, _mtokenizer, _mproj
+    global _sess_svision, _sess_stext, _stokenizer
     with _lock:
-        loaded = _sess_vision is not None or _sess_text is not None or _sess_mtext is not None
+        loaded = any(x is not None for x in (_sess_vision, _sess_text, _sess_mtext, _sess_svision, _sess_stext))
+        _sess_svision = None
+        _sess_stext = None
+        _stokenizer = None
         _sess_vision = None
         _sess_text = None
         _tokenizer = None
@@ -222,7 +311,7 @@ def unload() -> bool:
     return loaded
 
 
-def warm_up_text() -> None:
+def warm_up_text(model: str | None = None) -> None:
     """Pre-load the text encoder and force ONNX graph initialization.
 
     The API only ever embeds search queries, so this is all it warms: the
@@ -230,6 +319,10 @@ def warm_up_text() -> None:
     per worker process at startup; failures propagate to the caller (the
     app logs + continues, keeping the lazy path as fallback).
     """
+    if _model(model) == "siglip2":
+        _embed_text_siglip("a beach")
+        log.info("SigLIP 2 warm-up done (text)")
+        return
     if multilingual_enabled():
         _embed_text_multilingual("a beach")
         log.info("CLIP warm-up done (multilingual text)")
@@ -242,6 +335,10 @@ def warm_up_text() -> None:
 
 def warm_up() -> None:
     """Pre-load both encoders (vision + text)."""
+    if settings.search_model == "siglip2":
+        _load_siglip_vision().run(None, {"image": np.zeros((1, 3, _SIG_SIZE, _SIG_SIZE), dtype=np.float32)})
+        warm_up_text()
+        return
     sess_vision = _load_vision()
     pixel_values = np.zeros((1, 3, _SIZE, _SIZE), dtype=np.float32)
     sess_vision.run(None, {"pixel_values": pixel_values})
@@ -275,7 +372,7 @@ def embed_image(path: str) -> np.ndarray | None:
     return embed_pil(img)
 
 
-def embed_batch(images: list[Image.Image]) -> np.ndarray | None:
+def embed_batch(images: list[Image.Image], model: str | None = None) -> np.ndarray | None:
     """Normalized (N, 512) CLIP vectors for N images in a single session.run.
 
     ONNX CPU inference batches cheaply: with intra_op=1 the matmul reuses
@@ -284,22 +381,29 @@ def embed_batch(images: list[Image.Image]) -> np.ndarray | None:
     """
     if not images:
         return None
+    if _model(model) == "siglip2":
+        sess = _load_siglip_vision()  # the export takes one image per run
+        out = np.concatenate([sess.run(None, {"image": _preprocess_siglip(img)})[0] for img in images], axis=0)
+        return _l2norm(out).astype(np.float32)
     sess = _load_vision()
     pixel_values = np.concatenate([_preprocess(img) for img in images], axis=0)  # (N,3,224,224)
     out = sess.run(None, {"pixel_values": pixel_values})[0]  # image_embeds (N,512)
     return _l2norm(out).astype(np.float32)
 
 
-def embed_pil(img: Image.Image) -> np.ndarray | None:
-    out = embed_batch([img])
+def embed_pil(img: Image.Image, model: str | None = None) -> np.ndarray | None:
+    out = embed_batch([img], model)
     return None if out is None else out[0]
 
 
-def embed_text(text: str) -> np.ndarray:
-    """Embed a free-text query into a normalized 512-d CLIP vector.
+def embed_text(text: str, model: str | None = None) -> np.ndarray:
+    """Embed a free-text query into a normalized vector of ``model``'s space.
 
-    Any language when the multilingual encoder is installed, English otherwise.
+    CLIP: any language when the multilingual encoder is installed, English
+    otherwise. SigLIP 2 is multilingual on its own.
     """
+    if _model(model) == "siglip2":
+        return _embed_text_siglip(text)
     if multilingual_enabled():
         return _embed_text_multilingual(text)
     sess, tokenizer = _load_text()

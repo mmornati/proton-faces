@@ -340,3 +340,74 @@ class TestMultilingual:
 
         monkeypatch.setattr(clip, "_load_text", lambda: (_Sess(), _Tok()))
         assert np.allclose(clip.embed_text("a dog"), [0.0, 1.0])
+
+
+class _SigFakeTokenizer:
+    def __init__(self):
+        self.seen = []
+
+    def encode(self, text):
+        self.seen.append(text)
+
+        class _E:
+            ids = [7, 8, 1] + [0] * 61
+        return _E()
+
+
+class _SigFakeSession:
+    def __init__(self, dim=768):
+        self.feeds = []
+        self.dim = dim
+
+    def run(self, _out, feed):
+        self.feeds.append(feed)
+        (arr,) = feed.values()
+        return [np.full((arr.shape[0], self.dim), 2.0, dtype=np.float32)]
+
+
+class TestSiglip2:
+    def test_preprocess_squashes_to_224_and_centers(self):
+        out = clip._preprocess_siglip(_rgb_image((400, 100)))
+        assert out.shape == (1, 3, 224, 224) and out.dtype == np.float32
+        assert np.allclose(out[0, :, 0, 0], (128 / 255.0 - 0.5) / 0.5, atol=1e-3)
+
+    def test_canonical_text(self):
+        assert clip._siglip_canonical("  Gâteau d'Anniversaire, à la PLAGE ! ") == "gâteau danniversaire à la plage"
+
+    def test_embed_text_routes_to_siglip(self, monkeypatch):
+        sess, tok = _SigFakeSession(), _SigFakeTokenizer()
+        monkeypatch.setattr(clip, "_sess_stext", sess)
+        monkeypatch.setattr(clip, "_stokenizer", tok)
+        vec = clip.embed_text("Une Maison!", "siglip2")
+        assert tok.seen == ["une maison"]
+        ids = sess.feeds[0]["text"]
+        assert ids.dtype == np.int32 and ids.shape == (1, 64)
+        assert vec.shape == (768,) and np.isclose(np.linalg.norm(vec), 1.0)
+
+    def test_default_model_follows_settings(self, monkeypatch):
+        sess, tok = _SigFakeSession(), _SigFakeTokenizer()
+        monkeypatch.setattr(clip, "_sess_stext", sess)
+        monkeypatch.setattr(clip, "_stokenizer", tok)
+        monkeypatch.setattr(clip.settings, "search_model", "siglip2")
+        assert clip.embed_text("chien").shape == (768,)
+
+    def test_embed_batch_runs_one_image_per_call(self, monkeypatch):
+        sess = _SigFakeSession()
+        monkeypatch.setattr(clip, "_sess_svision", sess)
+        out = clip.embed_batch([_rgb_image(), _rgb_image((30, 90))], "siglip2")
+        assert out.shape == (2, 768)
+        assert [f["image"].shape for f in sess.feeds] == [(1, 3, 224, 224)] * 2
+        assert clip.embed_pil(_rgb_image(), "siglip2").shape == (768,)
+
+    def test_unload_drops_siglip_sessions(self, monkeypatch):
+        monkeypatch.setattr(clip, "_sess_svision", object())
+        monkeypatch.setattr(clip, "_sess_stext", object())
+        assert clip.unload() is True
+        assert clip._sess_svision is None and clip._sess_stext is None
+
+    def test_warm_up_text_siglip(self, monkeypatch):
+        sess, tok = _SigFakeSession(), _SigFakeTokenizer()
+        monkeypatch.setattr(clip, "_sess_stext", sess)
+        monkeypatch.setattr(clip, "_stokenizer", tok)
+        clip.warm_up_text("siglip2")
+        assert tok.seen == ["a beach"]

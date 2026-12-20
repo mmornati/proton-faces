@@ -1,6 +1,7 @@
 """Environment configuration for proton-faces."""
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 
@@ -205,6 +206,23 @@ class Settings:
         for d in (self.data_dir, self.work_dir, self.thumb_dir, self.crops_dir, self.full_cache_dir,
                   self.backup_dir, self.models_dir):
             d.mkdir(parents=True, exist_ok=True)
+
+        # Image/text embedding model for text search: "clip" (OpenAI CLIP
+        # ViT-B/32, the default) or "siglip2" (SigLIP 2 ViT-B/16, natively
+        # multilingual and far more accurate, ~3x the CPU per photo). Each
+        # model keeps its own vectors: after a switch the indexer re-embeds
+        # every thumbnail in the background and search moves over once that
+        # is done. Falls back to "clip" when the SigLIP 2 files are missing.
+        self.search_model = os.environ.get("SEARCH_MODEL", "clip").strip().lower() or "clip"
+        if self.search_model not in ("clip", "siglip2"):
+            logging.getLogger("config").warning("SEARCH_MODEL=%r is unknown; using clip", self.search_model)
+            self.search_model = "clip"
+        if self.search_model == "siglip2" and not all(
+            (self.models_dir / "siglip2" / f).is_file() for f in ("visual.onnx", "textual.onnx", "tokenizer.json")
+        ):
+            logging.getLogger("config").warning("SEARCH_MODEL=siglip2 but %s is incomplete; using clip",
+                                                self.models_dir / "siglip2")
+            self.search_model = "clip"
 
     # Thread-safety knobs
     @property
