@@ -80,6 +80,7 @@ Click your username chip (bottom-left) to open the account menu. Every signed-in
 
 - **Change password** — requires the current password; every other session is signed out.
 - **Enable / disable 2FA** — enroll with an authenticator app (QR code or manual secret), or disable with a 6-digit code.
+- **Français / English** — switch the interface language. By default the UI follows the browser language (French for `fr*`, English otherwise); the choice is stored in this browser only.
 - **Sign out** — revokes the current session.
 
 Admins additionally get the gear icon and the **Users** tab (see [Admin area](admin.md)).

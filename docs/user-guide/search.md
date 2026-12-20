@@ -8,6 +8,8 @@ Proton Faces exposes two search modes: **free-text** (zero-shot CLIP) and **face
 
 Type anything into the search bar at the top of the page and press <kbd>Enter</kbd> (or click **Search**). The query is embedded by CLIP's text encoder into the same 512-d vector space as every indexed photo, then ranked by cosine similarity.
 
+Queries work **in your own language**: "un chien sur la plage", "Hund im Schnee" or "torta di compleanno" find the same photos as their English equivalents. The image ships a multilingual text encoder (`clip-ViT-B-32-multilingual-v1`, 50+ languages) trained to land in the same vector space as CLIP, so photos indexed before the upgrade need no re-indexing. Set `SEARCH_MULTILINGUAL=0` to go back to the English-only CLIP text encoder.
+
 ### What works
 
 | Query type | Backed by | Notes |

@@ -197,7 +197,7 @@ def test_service_worker_never_caches_failed_shell():
     _, sw = _spa_sources()
     # Only a real 200 for the app's own entry point may become the shell.
     assert 'if (resp.ok && resp.type === "basic" && url.pathname === "/")' in sw
-    assert 'const VERSION = "pf-shell-v8"' in sw
+    assert 'const VERSION = "pf-shell-v9"' in sw
 
 
 def test_service_worker_thumb_cache_is_bounded_and_signed_only():
@@ -268,3 +268,16 @@ def test_grid_month_headings_are_escaped_and_skip_ranked_results():
     assert 'const label = esc(_MONTH_FMT.format(d));' in html
     assert 'aria-haspopup="dialog" title="Jump to another month">${label}<svg' in html
     assert 'data-ym="${ym}">${label}</h3>' in html
+
+
+def test_french_ui_layer_is_loaded_cached_and_switchable():
+    """The translation layer loads before the SPA script, is part of the
+    offline shell, and the account menu offers the language switch."""
+    html, sw = _spa_sources()
+    static = __import__("pathlib").Path(__file__).resolve().parent.parent / "app" / "src" / "static"
+    i18n = (static / "i18n.js").read_text()
+    assert html.index('<script src="i18n.js"></script>') < html.index('<script src="qrcode.js"></script>')
+    assert '"./i18n.js"' in sw
+    assert 'id="um-lang"' in html and "pfI18n.setLang" in html
+    assert 'localStorage.getItem("pf.lang")' in i18n
+    assert "MutationObserver" in i18n and '"data-noi18n"' in i18n

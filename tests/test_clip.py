@@ -245,3 +245,98 @@ class TestEmbedBatch:
         assert batch is not None
         assert np.allclose(batch[0], clip.embed_pil(a), atol=1e-5)
         assert np.allclose(batch[1], clip.embed_pil(b), atol=1e-5)
+
+
+class TestMultilingual:
+    @staticmethod
+    def _write_safetensors(path, arr):
+        import json as _json
+
+        data = arr.astype("<f4").tobytes()
+        header = _json.dumps({"linear.weight": {"dtype": "F32", "shape": list(arr.shape),
+                                                "data_offsets": [0, len(data)]}}).encode()
+        path.write_bytes(len(header).to_bytes(8, "little") + header + data)
+
+    def _install(self, tmp_path, monkeypatch):
+        d = tmp_path / "mclip"
+        d.mkdir()
+        for f in ("model.onnx", "tokenizer.json"):
+            (d / f).write_bytes(b"x")
+        self._write_safetensors(d / "dense.safetensors", np.eye(4, dtype=np.float32)[:2])
+        monkeypatch.setattr(clip, "_mclip_dir", lambda: d)
+        return d
+
+    def test_disabled_without_files(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(clip, "_mclip_dir", lambda: tmp_path / "missing")
+        assert clip.multilingual_enabled() is False
+
+    def test_enabled_with_files_and_env_off_switch(self, tmp_path, monkeypatch):
+        self._install(tmp_path, monkeypatch)
+        monkeypatch.delenv("SEARCH_MULTILINGUAL", raising=False)
+        assert clip.multilingual_enabled() is True
+        monkeypatch.setenv("SEARCH_MULTILINGUAL", "0")
+        assert clip.multilingual_enabled() is False
+
+    def test_reads_safetensors_matrix(self, tmp_path):
+        m = np.arange(6, dtype=np.float32).reshape(2, 3)
+        p = tmp_path / "w.safetensors"
+        self._write_safetensors(p, m)
+        assert np.array_equal(clip._read_safetensors_matrix(p), m)
+
+    def test_safetensors_rejects_other_dtypes(self, tmp_path):
+        import json as _json
+
+        header = _json.dumps({"w": {"dtype": "F16", "shape": [1], "data_offsets": [0, 2]}}).encode()
+        p = tmp_path / "w.safetensors"
+        p.write_bytes(len(header).to_bytes(8, "little") + header + b"\0\0")
+        with pytest.raises(ValueError):
+            clip._read_safetensors_matrix(p)
+
+    def test_embed_text_mean_pools_masked_tokens_then_projects(self, tmp_path, monkeypatch):
+        self._install(tmp_path, monkeypatch)
+        monkeypatch.delenv("SEARCH_MULTILINGUAL", raising=False)
+
+        class _Enc:
+            ids = [5, 6, 0]
+            attention_mask = [1, 1, 0]
+
+        class _Tok:
+            def encode(self, text):
+                return _Enc()
+
+        class _Inp:
+            def __init__(self, name):
+                self.name = name
+
+        class _Sess:
+            def get_inputs(self):
+                return [_Inp("input_ids"), _Inp("attention_mask")]
+
+            def run(self, _out, feed):
+                assert set(feed) == {"input_ids", "attention_mask"}
+                # token vectors (4-d): the padded third token must be ignored
+                return [np.array([[[1, 0, 0, 0], [3, 0, 2, 0], [100, 100, 100, 100]]], dtype=np.float32)]
+
+        proj = np.array([[1, 0, 0, 0], [0, 0, 1, 0]], dtype=np.float32)  # keep dims 0 and 2
+        monkeypatch.setattr(clip, "_load_mtext", lambda: (_Sess(), _Tok(), proj))
+        v = clip.embed_text("un chien")
+        # mean of first two tokens = [2, 0, 1, 0] -> projected [2, 1] -> normalized
+        assert v.dtype == np.float32
+        assert np.allclose(v, np.array([2, 1]) / np.sqrt(5))
+
+    def test_embed_text_falls_back_to_english_encoder(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(clip, "_mclip_dir", lambda: tmp_path / "missing")
+
+        class _Enc:
+            ids = [1, 2]
+
+        class _Tok:
+            def encode(self, text):
+                return _Enc()
+
+        class _Sess:
+            def run(self, _out, feed):
+                return [np.array([[0.0, 2.0]], dtype=np.float32)]
+
+        monkeypatch.setattr(clip, "_load_text", lambda: (_Sess(), _Tok()))
+        assert np.allclose(clip.embed_text("a dog"), [0.0, 1.0])
