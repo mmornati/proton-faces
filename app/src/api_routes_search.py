@@ -8,7 +8,7 @@ from __future__ import annotations
 import io
 import logging
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 
 import api  # noqa: E402  (intentional: see api_common docstring)
 import telemetry
@@ -21,8 +21,11 @@ router = APIRouter()
 
 @router.get("/api/search")
 def api_search(q: str, limit: int = 60, offset: int = 0,
+                person: list[int] | None = Query(None), place: str | None = None,
+                tag: str | None = None, date_from: int | None = None, date_to: int | None = None,
+                only_favorites: bool = False,
                 user: CurrentUser = Depends(require_user)):
-    """Semantic text search over photo captions."""
+    """Semantic text search over photo captions, optionally within filters."""
     q = (q or "").strip()
     if not q:
         raise HTTPException(400, "q required")
@@ -32,8 +35,12 @@ def api_search(q: str, limit: int = 60, offset: int = 0,
     except Exception as exc:
         log.warning("clip text embed failed: %s", exc)
         raise HTTPException(503, "CLIP model unavailable")
+    allowed = None
+    if person or place or tag or date_from is not None or date_to is not None or only_favorites:
+        allowed = api.filtered_photo_uids(**api._photo_filters(
+            person, place, tag, date_from, date_to, only_favorites, user.id))
     with telemetry.search_timer("text", "match"):
-        return api._semantic_search(vec, limit, user.id, offset)
+        return api._semantic_search(vec, limit, user.id, offset, allowed)
 
 
 _pixel_cap_applied = False

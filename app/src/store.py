@@ -2518,6 +2518,62 @@ def photos_by_tag(tag: str, limit: int = 200, offset: int = 0) -> list[sqlite3.R
         ).fetchall()
 
 
+FILTER_MAX_PEOPLE = 5
+
+
+def _filter_clause(person_ids: list[int] | None = None, place: str | None = None,
+                   tag: str | None = None, date_from: int | None = None,
+                   date_to: int | None = None, only_favorites: bool = False,
+                   user_id: int | None = None, include_archived: bool = False) -> tuple[str, list]:
+    """WHERE clause (over alias ``p``) for the combinable photo filters.
+
+    Every person in ``person_ids`` must appear in the photo (AND), which is
+    what "photos of A and B together" means.
+    """
+    where = [
+        "p.status='done'", "p.thumb_path IS NOT NULL", "p.thumb_path != ''", "p.hidden = 0",
+    ]
+    params: list = []
+    if not include_archived:
+        where.append("p.archived = 0")
+    for pid in (person_ids or [])[:FILTER_MAX_PEOPLE]:
+        where.append("EXISTS (SELECT 1 FROM faces f WHERE f.photo_uid = p.uid AND f.person_id = ?)")
+        params.append(int(pid))
+    if place:
+        where.append("p.place IS NOT NULL AND p.place COLLATE NOCASE LIKE ? ESCAPE '\\'")
+        params.append(f"%{_like_escape(place)}%")
+    if tag:
+        where.append("EXISTS (SELECT 1 FROM photo_tags pt WHERE pt.photo_uid = p.uid AND pt.tag = ?)")
+        params.append(tag.strip().lower())
+    if date_from is not None:
+        where.append("p.capture_time >= ?")
+        params.append(int(date_from))
+    if date_to is not None:
+        where.append("p.capture_time <= ?")
+        params.append(int(date_to))
+    if only_favorites:
+        where.append("EXISTS (SELECT 1 FROM user_favorites uf WHERE uf.photo_uid = p.uid AND uf.user_id = ?)")
+        params.append(user_id if user_id is not None else -1)
+    return " AND ".join(where), params
+
+
+def filtered_photos(limit: int = 200, offset: int = 0, **filters) -> list[sqlite3.Row]:
+    """Photos matching every given filter (see `_filter_clause`), newest first."""
+    clause, params = _filter_clause(**filters)
+    with get_conn() as conn:
+        return conn.execute(
+            f"SELECT p.* FROM photos p WHERE {clause} ORDER BY p.capture_time DESC LIMIT ? OFFSET ?",
+            [*params, limit, offset],
+        ).fetchall()
+
+
+def filtered_photo_uids(**filters) -> set[str]:
+    """Uids matching the filters, to restrict a similarity search to them."""
+    clause, params = _filter_clause(**filters)
+    with get_conn() as conn:
+        return {r[0] for r in conn.execute(f"SELECT p.uid FROM photos p WHERE {clause}", params)}
+
+
 def duplicate_groups(limit: int = 500) -> list[list[sqlite3.Row]]:
     """Photos whose Proton content-hash (sha1) appears more than once.
 
