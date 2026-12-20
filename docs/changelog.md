@@ -6,6 +6,49 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 
 ## Unreleased
 
+## 1.6.0 — 2026-12-20
+
+Highlights: search and interface in French, combined filters, multi-select, undo a merge / split a person, a date scrubber on the timeline, an admin area usable on phones, and a strict script CSP.
+
+### Upgrade notes
+
+- Pull both images and restart the stack: the indexer creates the new `merge_log` and `login_limits` tables at startup (the app alone does not migrate the database).
+- If your reverse proxy sets its own `Content-Security-Policy`, remove `'unsafe-inline'` from its `script-src`, or keep it: the app's header is the stricter one either way, and browsers enforce both.
+- The app image is about 135 MB larger (multilingual text encoder). `SEARCH_MULTILINGUAL=0` falls back to the English encoder; there is no re-indexing either way.
+- `PROTON_DRIVE_SKIP_MANIFEST_VERIFICATION` now defaults to `0`. Set it back to `1` only if full-resolution downloads hang.
+
+### Added
+
+- **Search in French (and 50+ other languages)** — text queries go through a multilingual encoder distilled into CLIP's space (`clip-ViT-B-32-multilingual-v1`, int8 ONNX, pinned and checksummed), so "chien sur la plage" works without re-indexing. `SEARCH_MULTILINGUAL=0` restores the English-only encoder.
+- **French interface** — the UI follows the browser language (French or English) and the account menu switches it. The translations live in `static/i18n.js`, outside the SPA code.
+- **Combined filters** — a Filters panel next to search narrows the grid (or a text search) by people (photos with *all* of them, e.g. two people together), place, tag, a month range and favorites. `GET /api/photos` and `GET /api/search` accept `person` (repeatable), `place`, `tag`, `date_from`, `date_to`, `only_favorites` together.
+- **Select several photos at once** — a check on each card (long-press on phones), Shift+click for a range; the bar at the bottom favorites, archives / unarchives, tags or downloads them all. Backed by `POST /api/photos/bulk`.
+- **Undo a merge** — every merge (explicit, rename, merge-all, suggested) returns an `undo_id`; the toast has an **Undo** button and a **Recent merges** list on the People page keeps the last 30 days. Undo restores the person, moves its faces back and unassigns the faces auto-tagging added because of the merge.
+- **Split a person** — the cover picker has a **Split** mode: tick the faces that belong to someone else and move them to a new person (`POST /api/people/{id}/split`).
+- **Download the original** from the photo detail view (`GET /api/photos/{uid}/full?download=1` sends the original file name).
+- **Timeline date scrubber** — a draggable date rail beside the photo grid and a year/month picker to jump anywhere in the library (#327).
+- **Phone shell** — a More sheet for the views the tab bar hides, URL routing, safe areas and 44 px touch targets (#296); month headings, a quieter phone grid and pull-down to close the viewer (#301); the admin modal is usable on phones (#326).
+- **Optional OpenTelemetry metrics** — `app` and `indexer` export request, search, model-load, photo and per-job metrics over OTLP/HTTP when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. Off by default. See [Observability](reference/observability.md). (#284)
+- **Revocable signed media URLs** and refresh-token reuse detection (#303).
+- **Disk cache for full-resolution photos**, a service-worker thumbnail cache, and a tunable SQLite `mmap` (#315).
+- The indexer releases idle ML models after `MODEL_IDLE_UNLOAD_SEC` (#298).
+
+### Changed
+
+- **Strict script CSP** — the SPA's JavaScript moved out of `index.html` into `static/app.js` (plus `theme-init.js`), so the `Content-Security-Policy` now sends `script-src 'self'` without `'unsafe-inline'`: injected inline scripts and `on*=` handlers can no longer run. If your reverse proxy adds its own CSP, remove `'unsafe-inline'` from its `script-src` too.
+- **Login limiter shared across workers and restarts** — failure counters and lockouts are stored in SQLite instead of per-worker memory, so `UVICORN_WORKERS=N` no longer multiplies an attacker's budget by N and restarting the app no longer clears a lockout.
+- **Cursor pagination for the photo grid** — `/api/photos` returns `next_cursor` and accepts `cursor` (keyset on capture time + uid), so scrolling deep into a large library no longer slows down, and archiving photos from a selection no longer makes the next page skip some.
+- **E2E manifest verification is on by default** (`PROTON_DRIVE_SKIP_MANIFEST_VERIFICATION=0`). The Bun 1.2 hang it worked around no longer reproduces on Bun 1.4; set it to `1` only if full-res downloads hang on your account.
+- **Smaller app image** — multi-stage build: compilers, `curl` and `unzip` stay in the builder stage; the base image is pinned by digest.
+- **Faster first load** — Leaflet and markercluster load only when a map is first shown, not on every page.
+- Each process loads only the CLIP encoder it uses (#293); face detection and CLIP run outside the write transaction (#291).
+- The SPA shell is always revalidated and the service worker is network-first (#299).
+- Image publishing is gated on the test suite; `:edge` is built from `main` (#274).
+- The `indexer` service has a compose healthcheck (`/healthz`).
+- Successful `/api/status`, `/api/health` and `/healthz` probes are no longer written to the access log.
+- **E2E smoke test in CI** — `scripts/e2e_smoke.py` starts a real server on a seeded database and drives the SPA with Playwright (desktop in English, phone in French).
+- Dependabot groups minor/patch Python bumps and GitHub Actions bumps into one PR each.
+
 ### Fixed
 
 - **Archived photos are hidden from the Photos grid and from search again**, as documented: `GET /api/photos` now defaults to `include_archived=false`, and text and face search skip archived, hidden (duplicate) and deleted photos.
@@ -14,44 +57,70 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 - **Startup no longer rebuilds three dropped indexes** on `photos` (favorited / archived / hidden) on every boot of every process.
 - **Proton outages surface as retryable 503s** instead of 500s / cut streams from the bridge; the indexer logs a one-line warning and retries next cycle instead of a traceback.
 - **Safe restore** — `restore_db.py` checks the backup's integrity and moves the live database *with its `-wal`/`-shm`* aside before restoring; the FAQ's `cp` recipe could replay a stale WAL onto the restored file.
+- Indexer worker threads survive a locked database (#290); the clustering window rotates (#297); face-suggest 500, sync-loop spin and stale-cache face reassignment (#295); thumbnail client timeout, atomic backups and video posters (#300); `/full` content type, streamed sidecar build, memories dates (#302).
+- Anonymous `/api/status` returns reachability only (#294); re-authentication and health routes hardened (#292); an admin changing their own password revokes their other sessions (#297).
+- The bridge is re-pinned to the Proton Drive SDK after upstream rewrote its history (#323).
 
-- **Admin schedule setter no longer silently ignores invalid values** — `PUT /api/admin/schedule` now returns `400` with the list of rejected fields (out-of-range hour/minute/keep, non-numeric values, non-boolean `enabled`) instead of keeping the old values and reporting success (issue #111).
-- **Scheduled backups no longer skip their minute** — the backup worker now catches up with a single backup if it was down at the scheduled time, instead of racing the exact `hh:mm` on its 60-second tick and silently missing the slot (issue #111).
+## 1.5.0 — 2026-10-18
 
 ### Added
 
-- **French interface** — the UI follows the browser language (French or English) and the account menu switches it. The translations live in `static/i18n.js`, outside the SPA code.
-- **Search in French (and 50+ other languages)** — text queries go through a multilingual encoder distilled into CLIP's space (`clip-ViT-B-32-multilingual-v1`, int8 ONNX, pinned and checksummed), so "chien sur la plage" works without re-indexing. `SEARCH_MULTILINGUAL=0` restores the English-only encoder.
-- **Select several photos at once** — a check on each card (long-press on phones), Shift+click for a range; the bar at the bottom favorites, archives / unarchives, tags or downloads them all. Backed by `POST /api/photos/bulk`.
-- **Combined filters** — a Filters panel next to search narrows the grid (or a text search) by people (photos with *all* of them, e.g. two people together), place, tag, a month range and favorites. `GET /api/photos` and `GET /api/search` accept `person` (repeatable), `place`, `tag`, `date_from`, `date_to`, `only_favorites` together.
-- **Undo a merge** — every merge (explicit, rename, merge-all, suggested) returns an `undo_id`; the toast has an **Undo** button and a **Recent merges** list on the People page keeps the last 30 days. Undo restores the person, moves its faces back and unassigns the faces auto-tagging added because of the merge.
-- **Split a person** — the cover picker has a **Split** mode: tick the faces that belong to someone else and move them to a new person (`POST /api/people/{id}/split`).
-- **Download the original** from the photo detail view (`GET /api/photos/{uid}/full?download=1` sends the original file name).
-
-- **Optional OpenTelemetry metrics** — `app` and `indexer` export request, search, model-load, photo and per-job metrics over OTLP/HTTP when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. Off by default. See [Observability](reference/observability.md).
+- Opt-in face names, swipe and slideshow in the photo viewer (#273).
 - **User-selectable person cover photo** — the "main photo" shown on each People card is no longer stuck at "highest-confidence crop". A **Set photo** button on each card opens a face-crop grid picker; a **Set as cover** action is also available from the face popover in photo detail. Backed by `GET /api/people/{id}/faces` and `POST /api/people/{id}/cover`.
+- **New public site.** GitHub Pages now serves a hand-built product page at the root (`website/`), an 80-second canvas film at [`/video/`](https://mmornati.github.io/proton-faces/video/) (English and French, no video file), and this documentation under [`/docs/`](https://mmornati.github.io/proton-faces/docs/) with a matching "viewfinder" skin. Old documentation URLs redirect to `/docs/`. Build locally with `scripts/build-site.sh`.
+
+### Changed
+
+- The app image moves to Python 3.14 (#272).
+
+## 1.4.0 — 2026-09-21
+
+### Changed
+
+- Python 3.12, insightface 2.0 and numpy 2.x; wider runtime and ML dependency ranges; bcrypt 5.0 with the 72-byte password limit enforced; Bun 1.4 for the bridge (#232–#238).
+- The Nocturne design system moves to standalone CSS files (#236).
+- Anonymous clusters below the size threshold are hidden, with a prune-small admin action (#247).
+
+### Security
+
+- F-09/F-03 invariants restored, metadata XSS closed, list inputs bounded (#241); login CPU bounded with a per-IP budget, TOTP replay guard and body-size limit (#242); full CSP and HSTS, vendored Leaflet, TOTP key split (#248).
+
+### Fixed
+
+- Bridge uid sweep, cache flush, fail-closed token and 429 mapping (#243); indexer transaction integrity, atomic sidecars, EXIF orientation (#249); UI refresh race and authenticated face search (#245); `done_photos()` planner regression (#239).
+
+## 1.3.0 — 2026-09-20
+
+### Changed
+
+- `api.py` split into an aggregator and route modules (#231).
+
+## 1.1.0 — 2026-09-20
+
+### Fixed
+
+- **Admin schedule setter no longer silently ignores invalid values** — `PUT /api/admin/schedule` now returns `400` with the list of rejected fields (out-of-range hour/minute/keep, non-numeric values, non-boolean `enabled`) instead of keeping the old values and reporting success (issue #111).
+- **Scheduled backups no longer skip their minute** — the backup worker now catches up with a single backup if it was down at the scheduled time, instead of racing the exact `hh:mm` on its 60-second tick and silently missing the slot (issue #111).
+- Bridge: FIFO limiter, video HEAD from metadata, bounded uid accumulation, opt-in SDK logs, async fs calls (#212–#219).
+- Demo profile services (`indexer-demo`, `app-demo`) now carry the same container hardening as prod (`cap_drop: ALL`, `no-new-privileges`, `mem_limit`, `pids_limit`, CPU caps) — demo is the profile most likely to be exposed publicly (issue #110).
+
+### Changed
+
+- Faster thumbnails (WebP method 4), keyset pagination in the indexer's pending rebuild, chunked `IN (...)` lists (#220–#230).
+
+## 1.0.0 — 2026-09-16
+
+### Added
+
+- Google-Photos-like features: videos, favorites, archive, tags, memories, duplicates, person map, live search (#2).
+- Multi-user auth with roles and per-user favorites (#10); web admin area — users, backups, schedule, health checks (#11).
+- Indexer split into its own container (#7); signed-URL gate for binary endpoints and demo hardening flags (#16).
 - **MkDocs documentation site** with dark-slate + amber Material theme, deployed to GitHub Pages ([docs site](https://mmornati.github.io/proton-faces/)).
 - **`DEMO_MODE`** (`DEMO_MODE=1`) — runs the full app without a Proton account. Built-in fixture of 82 CC0/Unsplash photos (32 face portraits + 50 picsum scenes), auto-created `demo` admin user, GPS-injected for the places demo.
 - **`docker compose --profile demo`** brings up only `indexer-demo` + `app-demo`; the proton-bridge container is skipped.
 - **`scripts/fetch-demo-assets.py`** — fetches the demo fixture (idempotent, re-runnable).
 - **`scripts/capture_screenshots.py`** — Playwright-driven capture of every UI view (PNG screenshots + MP4 screencasts). Used to generate the docs assets.
-
-### Changed
-
-- **Strict script CSP** — the SPA's JavaScript moved out of `index.html` into `static/app.js` (plus `theme-init.js`), so the `Content-Security-Policy` now sends `script-src 'self'` without `'unsafe-inline'`: injected inline scripts and `on*=` handlers can no longer run. If your reverse proxy adds its own CSP, remove `'unsafe-inline'` from its `script-src` too.
-- **Cursor pagination for the photo grid** — `/api/photos` returns `next_cursor` and accepts `cursor` (keyset on capture time + uid), so scrolling deep into a large library no longer slows down, and archiving photos from a selection no longer makes the next page skip some.
-- **E2E smoke test in CI** — `scripts/e2e_smoke.py` starts a real server on a seeded database and drives the SPA with Playwright (desktop in English, phone in French).
-- **Login limiter shared across workers and restarts** — failure counters and lockouts are stored in SQLite instead of per-worker memory, so `UVICORN_WORKERS=N` no longer multiplies an attacker's budget by N and restarting the app no longer clears a lockout.
-- **E2E manifest verification is on by default** (`PROTON_DRIVE_SKIP_MANIFEST_VERIFICATION=0`). The Bun 1.2 hang it worked around no longer reproduces on Bun 1.4; set it to `1` only if full-res downloads hang on your account.
-- The `indexer` service has a compose healthcheck (`/healthz`).
-- Successful `/api/status`, `/api/health` and `/healthz` probes are no longer written to the access log.
-- **Smaller app image** — multi-stage build: compilers, `curl` and `unzip` stay in the builder stage; the base image is pinned by digest.
-- **Faster first load** — Leaflet and markercluster load only when a map is first shown, not on every page.
-- Dependabot groups minor/patch Python bumps and GitHub Actions bumps into one PR each.
-
-- **New public site.** GitHub Pages now serves a hand-built product page at the root (`website/`), an 80-second canvas film at [`/video/`](https://mmornati.github.io/proton-faces/video/) (English and French, no video file), and this documentation under [`/docs/`](https://mmornati.github.io/proton-faces/docs/) with a matching "viewfinder" skin. Old documentation URLs redirect to `/docs/`. Build locally with `scripts/build-site.sh`.
 - `compose.yml` now includes the demo profile services.
-- Demo profile services (`indexer-demo`, `app-demo`) now carry the same container hardening as prod (`cap_drop: ALL`, `no-new-privileges`, `mem_limit`, `pids_limit`, CPU caps) — demo is the profile most likely to be exposed publicly (issue #110).
 - `.env.example` documents `DEMO_MODE` and `DEMO_ADMIN_PASSWORD`.
 
 ## 0.9.0 — Multi-user auth (PR-9)
