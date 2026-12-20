@@ -235,6 +235,19 @@ CREATE TABLE IF NOT EXISTS merge_log (
 );
 CREATE INDEX IF NOT EXISTS idx_merge_log_created ON merge_log(created_at);
 
+-- Login rate-limiter state shared by every app worker and kept across
+-- restarts (auth.check_login_rate_limit). kind 'pair' keys on ip + username,
+-- kind 'ip' on the source address alone.
+CREATE TABLE IF NOT EXISTS login_limits (
+    kind          TEXT    NOT NULL,
+    key           TEXT    NOT NULL,
+    failures      INTEGER NOT NULL DEFAULT 0,
+    lockout_count INTEGER NOT NULL DEFAULT 0,
+    locked_until  REAL    NOT NULL DEFAULT 0,
+    first_at      REAL    NOT NULL DEFAULT 0,
+    PRIMARY KEY (kind, key)
+);
+
 CREATE TABLE IF NOT EXISTS user_favorites (
     user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     photo_uid  TEXT    NOT NULL REFERENCES photos(uid) ON DELETE CASCADE,
@@ -2568,7 +2581,8 @@ def map_markers(limit: int = 1000, q: str | None = None) -> list[sqlite3.Row]:
 
 def done_photos(limit: int = 200, offset: int = 0, before: int | None = None,
                 only_favorites: bool = False, include_archived: bool = True,
-                user_id: int | None = None, after: int | None = None) -> list[sqlite3.Row]:
+                user_id: int | None = None, after: int | None = None,
+                cursor: tuple[int | None, str] | None = None) -> list[sqlite3.Row]:
     """Indexed photos with thumbnails, newest first.
 
     `before` optionally restricts to photos captured at or before the given
@@ -2582,6 +2596,11 @@ def done_photos(limit: int = 200, offset: int = 0, before: int | None = None,
     `only_favorites=True` returns only photos the given user has favorited
     (used by the Favorites view). `include_archived=False` hides archived
     photos from the default grid — they remain accessible from the Archive view.
+
+    `cursor` = (capture_time, uid) of the last photo already shown: keyset
+    paging that stays fast at any depth (OFFSET walks every skipped row) and
+    never repeats or skips a photo when new ones arrive. It replaces `offset`.
+    Newest-first order is (capture_time DESC, uid DESC), undated photos last.
     """
     params: list = []
     if only_favorites:
@@ -2612,10 +2631,44 @@ def done_photos(limit: int = 200, offset: int = 0, before: int | None = None,
         params += [after, limit, offset]
         with get_conn() as conn:
             return conn.execute(sql, params).fetchall()[::-1]
-    sql += " ORDER BY capture_time DESC LIMIT ? OFFSET ?"
+    if cursor is not None:
+        ctime, cuid = cursor
+        undated = f"SELECT * FROM ({sql} AND capture_time IS NULL AND uid < ? ORDER BY uid DESC LIMIT ?)"
+        if ctime is None:
+            with get_conn() as conn:
+                return conn.execute(undated, [*params, cuid, limit]).fetchall()
+        # Two index seeks instead of one OR (which forces a scan from the top):
+        # the dated rows at/below the cursor, then the undated tail.
+        dated = (f"SELECT * FROM ({sql} AND capture_time <= ? AND NOT (capture_time = ? AND uid >= ?) "
+                 "ORDER BY capture_time DESC, uid DESC LIMIT ?)")
+        compound = (f"SELECT * FROM ({dated} UNION ALL {undated}) "
+                    "ORDER BY capture_time IS NULL, capture_time DESC, uid DESC LIMIT ?")
+        with get_conn() as conn:
+            return conn.execute(
+                compound, [*params, ctime, ctime, cuid, limit, *params, "\uffff", limit, limit]
+            ).fetchall()
+    sql += " ORDER BY capture_time DESC, uid DESC LIMIT ? OFFSET ?"
     params += [limit, offset]
     with get_conn() as conn:
         return conn.execute(sql, params).fetchall()
+
+
+def photo_cursor(row: sqlite3.Row) -> str:
+    """Opaque keyset cursor for done_photos(cursor=...)."""
+    t = row["capture_time"]
+    return f"{'' if t is None else int(t)}:{row['uid']}"
+
+
+def parse_photo_cursor(raw: str) -> tuple[int | None, str] | None:
+    t, sep, uid = (raw or "").partition(":")
+    if not sep or not uid:
+        return None
+    if t == "":
+        return None, uid
+    try:
+        return int(t), uid
+    except ValueError:
+        return None
 
 
 def archived_photos(limit: int = 200, offset: int = 0) -> list[sqlite3.Row]:
@@ -3522,3 +3575,39 @@ def favorite_uids(user_id: int, uids: list[str]) -> set[str]:
             ):
                 out.add(r["photo_uid"])
     return out
+
+
+# --- login rate limiter -------------------------------------------------------
+
+def login_limit_get(kind: str, key: str) -> sqlite3.Row | None:
+    with get_conn() as conn:
+        return conn.execute(
+            "SELECT failures, lockout_count, locked_until, first_at FROM login_limits WHERE kind=? AND key=?",
+            (kind, key),
+        ).fetchone()
+
+
+def login_limit_put(kind: str, key: str, failures: int, lockout_count: int,
+                    locked_until: float, first_at: float) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO login_limits (kind, key, failures, lockout_count, locked_until, first_at) "
+            "VALUES (?,?,?,?,?,?) ON CONFLICT(kind, key) DO UPDATE SET failures=excluded.failures, "
+            "lockout_count=excluded.lockout_count, locked_until=excluded.locked_until, first_at=excluded.first_at",
+            (kind, key, failures, lockout_count, locked_until, first_at),
+        )
+
+
+def login_limit_delete(kind: str, key: str) -> None:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM login_limits WHERE kind=? AND key=?", (kind, key))
+
+
+def login_limit_prune(now: float, window_sec: float) -> int:
+    """Drop entries that are neither locked nor inside their failure window."""
+    with get_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM login_limits WHERE locked_until <= ? AND first_at + ? <= ?",
+            (now, window_sec, now),
+        )
+        return cur.rowcount

@@ -68,10 +68,41 @@ jobs:
             scripts/capture_screenshots.py \
             scripts/capture_mobile_gif.py \
             scripts/perf_check_issue5.py \
-            scripts/perf_check_live.py
+            scripts/perf_check_live.py \
+            scripts/e2e_smoke.py
 
       - name: Run unit tests with coverage
         run: pytest --cov=app/src --cov-fail-under=60 --cov-report=term-missing
+
+  e2e-smoke:
+    name: E2E smoke (Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Setup Python 3.14
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+          cache: 'pip'
+          cache-dependency-path: |
+            requirements-dev.txt
+            app/requirements-core.txt
+
+      - name: Install dependencies and Chromium
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt "playwright>=1.66,<2"
+          python -m playwright install --with-deps chromium
+
+      # Real server + real browser, desktop (en) and phone (fr): catches a JS
+      # error at startup or an API route the SPA calls that no longer exists.
+      - name: Run E2E smoke test
+        run: python scripts/e2e_smoke.py
 
   bridge-tests:
     name: Bridge tests (bun test)

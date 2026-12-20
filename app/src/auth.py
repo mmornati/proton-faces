@@ -19,6 +19,7 @@ import hmac
 import ipaddress
 import logging
 import os
+import sqlite3
 import threading
 import time
 from contextlib import contextmanager
@@ -587,8 +588,11 @@ class _IpBudget:
 #      attacker rotate usernames for an unlimited number of free bcrypt-12
 #      evaluations (~250 ms CPU each) — a no-credential CPU exhaustion.
 #
-# Per-worker state is acceptable: with 4 workers an attacker gets 4x the
-# budget, which is still bounded. Redis is out of scope. Note that behind a
+# The dicts are a per-worker cache; every change is written through to the
+# login_limits table, and checks re-read it, so all workers share one budget
+# and a restart does not wipe a lockout. If the table is unavailable (e.g. a
+# database that predates it) the limiter keeps working per worker in memory.
+# Note that behind a
 # reverse proxy the ip is the proxy's unless TRUSTED_PROXY_IPS is set (see
 # main.py) — layer 2 then throttles everyone behind that proxy together, so
 # its budget is deliberately generous.
@@ -662,6 +666,55 @@ def _prune_login_attempts() -> None:
             _ip_attempts.pop(key, None)
 
 
+def _pair_db_key(ip: str | None, username: str) -> str:
+    return f"{ip or 'unknown'}\n{username}"
+
+
+_SHARED_DOWN = object()
+_SHARED_PRUNE_EVERY_SEC = 60
+_shared_pruned_at = 0.0
+
+
+def _shared_call(fn, *args):
+    try:
+        return fn(*args)
+    except sqlite3.Error as exc:
+        log.debug("login limiter: shared state unavailable (%s); using memory", exc)
+        return _SHARED_DOWN
+
+
+def _load_shared(ip: str | None, username: str) -> None:
+    """Refresh this worker's view of the (ip, username) and ip entries."""
+    row = _shared_call(store.login_limit_get, "pair", _pair_db_key(ip, username))
+    if row is None:  # another worker reset it (successful login) or it never existed
+        _login_attempts.pop(_login_key(ip, username), None)
+    elif row is not _SHARED_DOWN:
+        _login_attempts[_login_key(ip, username)] = _LoginAttempt(
+            failures=row["failures"], lockout_count=row["lockout_count"],
+            locked_until=row["locked_until"], first_failure_at=row["first_at"],
+        )
+    row = _shared_call(store.login_limit_get, "ip", ip or "unknown")
+    if row is None:
+        _ip_attempts.pop(ip or "unknown", None)
+    elif row is not _SHARED_DOWN:
+        _ip_attempts[ip or "unknown"] = _IpBudget(failures=row["failures"], window_start=row["first_at"])
+
+
+def _save_shared(ip: str | None, username: str) -> None:
+    attempt = _login_attempts.get(_login_key(ip, username))
+    if attempt is not None:
+        _shared_call(store.login_limit_put, "pair", _pair_db_key(ip, username), attempt.failures,
+                     attempt.lockout_count, attempt.locked_until, attempt.first_failure_at)
+    budget = _ip_attempts.get(ip or "unknown")
+    if budget is not None:
+        _shared_call(store.login_limit_put, "ip", ip or "unknown", budget.failures, 0, 0.0, budget.window_start)
+    global _shared_pruned_at
+    now = time.time()
+    if now - _shared_pruned_at >= _SHARED_PRUNE_EVERY_SEC:
+        _shared_pruned_at = now
+        _shared_call(store.login_limit_prune, now, max(_LOGIN_FAILURE_WINDOW_SEC, _IP_WINDOW_SEC))
+
+
 def _too_many_attempts(retry_after: int) -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -678,6 +731,7 @@ def check_login_rate_limit(ip: str | None, username: str) -> None:
     """
     _prune_login_attempts()
     now = time.time()
+    _load_shared(ip, username)
     attempt = _login_attempts.get(_login_key(ip, username))
     if attempt is not None and attempt.locked_until > now:
         raise _too_many_attempts(int(attempt.locked_until - now) + 1)
@@ -685,6 +739,7 @@ def check_login_rate_limit(ip: str | None, username: str) -> None:
     if budget is not None:
         if budget.window_start + _IP_WINDOW_SEC <= now:
             _ip_attempts.pop(ip or "unknown", None)
+            _shared_call(store.login_limit_delete, "ip", ip or "unknown")
         elif budget.failures >= _IP_MAX_FAILURES:
             raise _too_many_attempts(int(budget.window_start + _IP_WINDOW_SEC - now) + 1)
 
@@ -693,6 +748,7 @@ def record_login_failure(ip: str | None, username: str) -> None:
     """Increment the failure counters; lock out once a budget is exhausted."""
     now = time.time()
     key = _login_key(ip, username)
+    _load_shared(ip, username)
     attempt = _login_attempts.get(key)
     if attempt is None:
         if len(_login_attempts) >= _LOGIN_MAX_ENTRIES:
@@ -713,6 +769,7 @@ def record_login_failure(ip: str | None, username: str) -> None:
         budget = _IpBudget(window_start=now)
         _ip_attempts[ip or "unknown"] = budget
     budget.failures += 1
+    _save_shared(ip, username)
 
 
 # Re-authentication inside a session (password change, 2FA enable/disable).
@@ -806,6 +863,7 @@ def client_ip(request) -> str | None:
 def record_login_success(ip: str | None, username: str) -> None:
     """Successful logins don't count toward the budget; reset the entry."""
     _login_attempts.pop(_login_key(ip, username), None)
+    _shared_call(store.login_limit_delete, "pair", _pair_db_key(ip, username))
 
 
 def login(username: str, password: str, *, user_agent: str | None = None,

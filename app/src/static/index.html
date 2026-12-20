@@ -352,6 +352,8 @@ let _navUids = [];
 let _navIdx = -1;
 // infinite scroll for the Photos view
 let photoOffset = 0;
+// Keyset cursor for the main grid and Favorites (server's next_cursor); other sources page by offset.
+let photoCursor = null;
 let photoLoading = false;
 let photoDone = false;
 const photoPage = 200;
@@ -1622,6 +1624,7 @@ function closePopover() {
 
 function resetPhotoPaging() {
   photoOffset = 0;
+  photoCursor = null;
   photoDone = false;
   const s = $("#sentinel");
   if (s) s.remove();
@@ -1726,6 +1729,7 @@ async function loadPhotos() {
     _attachTopSentinel();
     _refreshDateRail();
     photoOffset = rows.length;
+    photoCursor = data.next_cursor || null;
     if (rows.length < photoPage || (state.q && photoOffset >= SEARCH_RESULT_CAP)) photoDone = true;
   } finally {
     if (src.type === "album") hideLoader();
@@ -1751,13 +1755,15 @@ async function loadMorePhotos() {
     } else if (src.type === "place") {
       url = `/api/photos?place=${encodeURIComponent(src.name)}&limit=${photoPage}&offset=${photoOffset}`;
     } else if (src.type === "favorites") {
-      url = `/api/photos?only_favorites=1&limit=${photoPage}&offset=${photoOffset}`;
+      url = `/api/photos?only_favorites=1&limit=${photoPage}` +
+        (photoCursor ? `&cursor=${encodeURIComponent(photoCursor)}` : `&offset=${photoOffset}`);
     } else if (src.type === "archive") {
       url = `/api/photos/archived?limit=${photoPage}&offset=${photoOffset}`;
     } else if (src.type === "tag") {
       url = `/api/photos?tag=${encodeURIComponent(src.name)}&limit=${photoPage}&offset=${photoOffset}`;
     } else {
-      url = `/api/photos?limit=${photoPage}&offset=${photoOffset}${state.beforeTs ? `&before=${state.beforeTs}` : ""}`;
+      url = `/api/photos?limit=${photoPage}${state.beforeTs ? `&before=${state.beforeTs}` : ""}` +
+        (photoCursor ? `&cursor=${encodeURIComponent(photoCursor)}` : `&offset=${photoOffset}`);
     }
     const data = await api(url);
     if (gen !== _feedGen || state.q !== q) return; // the grid was reloaded (date jump, new search) meanwhile
@@ -1767,6 +1773,7 @@ async function loadMorePhotos() {
       state.photos = state.photos.concat(rows);
       photoOffset += rows.length;
     }
+    if ("next_cursor" in data) photoCursor = data.next_cursor || null;
     if (rows.length < photoPage || (q && photoOffset >= SEARCH_RESULT_CAP)) photoDone = true;
   } catch (e) {
     toast("Error loading more: " + e.message);

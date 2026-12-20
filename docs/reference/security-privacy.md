@@ -138,7 +138,9 @@ posture. For a production install:
   per-IP layer throttles everyone behind the proxy together.
 - The login limiter runs in-app (5 failures per user+IP, a per-IP budget, and a
   concurrency gate on bcrypt), so a proxy rate-limit middleware is optional
-  defence-in-depth rather than a requirement.
+  defence-in-depth rather than a requirement. Its counters live in the SQLite index
+  (`login_limits`), so every uvicorn worker shares one budget and a restart does not
+  lift a lockout.
 
 ## Threat model — what you should worry about
 

@@ -1096,6 +1096,24 @@ class TestPhotos:
         r = client.get("/api/photos", params={"include_archived": True}, headers=headers)
         assert {p["uid"] for p in r.json()["photos"]} == {"p1", "p2"}
 
+    def test_photo_grid_cursor_pagination(self, client, password_hash):
+        _seed_user(password_hash=password_hash)
+        for i in range(5):
+            _seed_done_photo(f"g{i}", capture_time=1000 + i)
+        headers = _bearer(client)
+        seen, cursor = [], None
+        while True:
+            params = {"limit": 2, **({"cursor": cursor} if cursor else {})}
+            body = client.get("/api/photos", params=params, headers=headers).json()
+            seen += [p["uid"] for p in body["photos"]]
+            cursor = body["next_cursor"]
+            if not cursor:
+                break
+        assert seen == ["g4", "g3", "g2", "g1", "g0"]
+        assert client.get("/api/photos", params={"cursor": "nope"}, headers=headers).status_code == 400
+        # The date-jump "newer" path keeps its offset paging and has no cursor.
+        assert "next_cursor" not in client.get("/api/photos", params={"after": 1000}, headers=headers).json()
+
     def _seed_filter_library(self):
         a = store.create_person("Anna", None)
         b = store.create_person("Bruno", None)

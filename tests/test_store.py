@@ -1152,6 +1152,37 @@ class TestGcEmptyPeople:
 
 
 class TestPhotosQuery:
+    def test_keyset_cursor_walks_every_photo_once(self, tmp_db):
+        # Ties on capture_time and undated photos are the tricky cases.
+        times = [5000, 4000, 4000, 4000, 3000, None, 2000, None, 4000]
+        store.upsert_photos([_photo(f"k{i}", capture_time=t) for i, t in enumerate(times)])
+        for i in range(len(times)):
+            store.set_photo_done(f"k{i}", f"k{i}.webp", None, None)
+        full = [r["uid"] for r in store.done_photos(limit=100)]
+        assert full[-2:] == ["k7", "k5"]  # undated last, uid DESC
+        for page in (1, 2, 4):
+            seen = []
+            rows = store.done_photos(limit=page)
+            while rows:
+                seen += [r["uid"] for r in rows]
+                cur = store.parse_photo_cursor(store.photo_cursor(rows[-1]))
+                rows = store.done_photos(limit=page, cursor=cur)
+            assert seen == full, page
+
+    def test_keyset_cursor_ignores_offset_and_keeps_filters(self, tmp_db):
+        store.upsert_photos([_photo(f"c{i}", capture_time=1000 + i) for i in range(5)])
+        for i in range(5):
+            store.set_photo_done(f"c{i}", f"c{i}.webp", None, None)
+        store.set_archived("c2", True)
+        rows = store.done_photos(limit=10, offset=3, include_archived=False, cursor=(1004, "c4"))
+        assert [r["uid"] for r in rows] == ["c3", "c1", "c0"]
+
+    def test_parse_photo_cursor(self):
+        assert store.parse_photo_cursor("123:abc") == (123, "abc")
+        assert store.parse_photo_cursor(":abc") == (None, "abc")
+        for bad in ("", "abc", "12:", "x:abc"):
+            assert store.parse_photo_cursor(bad) is None
+
     def test_done_photos_and_filters(self, tmp_db):
         store.upsert_photos(
             [_photo("p1", capture_time=1000), _photo("p2", capture_time=2000), _photo("p3", capture_time=3000)]
