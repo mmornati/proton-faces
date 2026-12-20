@@ -4,11 +4,20 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      actions:
+        patterns: ["*"]
   - package-ecosystem: "pip"
     directory: "/app"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    # One PR per week for minor/patch bumps instead of one per package, so a
+    # shared CI breakage (e.g. a bridge rebuild) blocks one PR, not five.
+    # Major bumps still come one by one.
+    groups:
+      python-minor-patch:
+        update-types: ["minor", "patch"]
   - package-ecosystem: "docker"
     directory: "/app"
     schedule:

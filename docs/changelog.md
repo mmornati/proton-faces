@@ -33,6 +33,9 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 - **E2E manifest verification is on by default** (`PROTON_DRIVE_SKIP_MANIFEST_VERIFICATION=0`). The Bun 1.2 hang it worked around no longer reproduces on Bun 1.4; set it to `1` only if full-res downloads hang on your account.
 - The `indexer` service has a compose healthcheck (`/healthz`).
 - Successful `/api/status`, `/api/health` and `/healthz` probes are no longer written to the access log.
+- **Smaller app image** — multi-stage build: compilers, `curl` and `unzip` stay in the builder stage; the base image is pinned by digest.
+- **Faster first load** — Leaflet and markercluster load only when a map is first shown, not on every page.
+- Dependabot groups minor/patch Python bumps and GitHub Actions bumps into one PR each.
 
 - **New public site.** GitHub Pages now serves a hand-built product page at the root (`website/`), an 80-second canvas film at [`/video/`](https://mmornati.github.io/proton-faces/video/) (English and French, no video file), and this documentation under [`/docs/`](https://mmornati.github.io/proton-faces/docs/) with a matching "viewfinder" skin. Old documentation URLs redirect to `/docs/`. Build locally with `scripts/build-site.sh`.
 - `compose.yml` now includes the demo profile services.

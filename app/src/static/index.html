@@ -22,12 +22,8 @@
   })();
 </script>
 <!-- Leaflet + markercluster are vendored (see vendor/README.md) so the CSP
-     needs no CDN origin and a CDN compromise cannot reach the SPA. -->
-<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-<link rel="stylesheet" href="vendor/markercluster/MarkerCluster.css">
-<link rel="stylesheet" href="vendor/markercluster/MarkerCluster.Default.css">
-<script src="vendor/leaflet/leaflet.js"></script>
-<script src="vendor/markercluster/leaflet.markercluster.js"></script>
+     needs no CDN origin and a CDN compromise cannot reach the SPA. They are
+     loaded on first use by loadLeaflet(), only when a map is shown. -->
 <!-- Load order matters: tokens first, then the pre-Nocturne app base layer,
      then the Nocturne design system last so it wins equal-specificity
      conflicts against app.css (see css/app.css and css/design-system.css). -->
@@ -2568,7 +2564,7 @@ async function showPersonMap(pid) {
   $("#memorieswrap").style.display = "none";
   showLoader("Loading map…");
   try {
-    initMap();
+    await initMap();
     const data = await api(`/api/people/${pid}/map?limit=1000`);
     markerGroup.clearLayers();
     if (!data.markers.length) {
@@ -2596,7 +2592,33 @@ async function showPersonMap(pid) {
   }
 }
 
-function initMap() {
+let _leafletLoading = null;
+function loadLeaflet() {
+  if (window.L && window.L.markerClusterGroup) return Promise.resolve();
+  if (_leafletLoading) return _leafletLoading;
+  const addCss = (href) => {
+    const l = document.createElement("link");
+    l.rel = "stylesheet";
+    l.href = href;
+    document.head.appendChild(l);
+  };
+  const addScript = (src) => new Promise((resolve, reject) => {
+    const sc = document.createElement("script");
+    sc.src = src;
+    sc.onload = resolve;
+    sc.onerror = () => reject(new Error("could not load " + src));
+    document.head.appendChild(sc);
+  });
+  ["vendor/leaflet/leaflet.css", "vendor/markercluster/MarkerCluster.css",
+   "vendor/markercluster/MarkerCluster.Default.css"].forEach(addCss);
+  _leafletLoading = addScript("vendor/leaflet/leaflet.js")
+    .then(() => addScript("vendor/markercluster/leaflet.markercluster.js"))
+    .catch((e) => { _leafletLoading = null; throw e; });
+  return _leafletLoading;
+}
+
+async function initMap() {
+  await loadLeaflet();
   if (map) return;
   map = L.map("map", { worldCopyJump: true }).setView([46.2, 2.2], 5);
   L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
@@ -2616,7 +2638,7 @@ async function loadPlaces(q = null) {
     return;
   }
   $("#counts").textContent = q ? `${data.places.length} of ${data.total} matching` : `${data.places.length} places`;
-  initMap();
+  await initMap();
   $("#mapwrap").style.display = "";
   setTimeout(() => map.invalidateSize(), 50);
   markerGroup.clearLayers();
