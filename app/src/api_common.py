@@ -665,8 +665,18 @@ def _photo_filters(person, place, tag, date_from, date_to, only_favorites, user_
     }
 
 
+SEARCH_SORTS = ("relevance", "date_desc", "date_asc")
+# A date-sorted search orders the best matches by date: this many of them, so the
+# date order is not filled with photos that only share the query's colours.
+SEARCH_DATE_SORT_POOL = 300
+
+
+def _by_date(ranked: list, sort: str) -> list:
+    return sorted(ranked, key=lambda r: _row_flag(r[2], "capture_time") or 0, reverse=(sort == "date_desc"))
+
+
 def _semantic_search(vec: np.ndarray, limit: int, user_id: int, offset: int = 0,
-                     allowed: set | None = None, model: str = "clip") -> dict:
+                     allowed: set | None = None, sort: str = "relevance", model: str = "clip") -> dict:
     """CLIP text search; `allowed` restricts the ranking to those uids (filters)."""
     limit = _clamp_search_limit(limit)
     offset = _clamp_offset(offset)
@@ -679,8 +689,29 @@ def _semantic_search(vec: np.ndarray, limit: int, user_id: int, offset: int = 0,
             return {"results": [], "total": 0}
         mask = np.fromiter((u in allowed for u in uids), dtype=bool, count=len(uids))
         idx = np.flatnonzero(mask)
-        return _search_results(_ranked_visible(scores[idx], [uids[i] for i in idx], limit, offset), user_id)
+        scores, uids = scores[idx], [uids[i] for i in idx]
+    if sort in ("date_desc", "date_asc"):
+        pool = _by_date(_ranked_visible(scores, uids, SEARCH_DATE_SORT_POOL), sort)
+        return _search_results(pool[offset:offset + limit], user_id)
     return _search_results(_ranked_visible(scores, uids, limit, offset), user_id)
+
+
+_CITY_INDEX_TTL = 300.0
+_city_index_cache: tuple[float, dict] | None = None
+
+
+def _city_index() -> dict:
+    """Cities of the library for query parsing, rebuilt every few minutes."""
+    global _city_index_cache
+    import search_query
+
+    now = time.time()
+    if _city_index_cache is not None and now - _city_index_cache[0] < _CITY_INDEX_TTL:
+        return _city_index_cache[1]
+    rows = store.place_stats(limit=100_000)
+    index = search_query.build_city_index([(r["place"], r["photo_count"]) for r in rows])
+    _city_index_cache = (now, index)
+    return index
 
 
 def _face_similarity(emb: np.ndarray, limit: int, user_id: int) -> dict:

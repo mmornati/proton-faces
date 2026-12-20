@@ -2048,3 +2048,25 @@ class TestClipTablesPerModel:
         with store.get_conn() as c:
             c.execute("DROP TABLE clips_siglip2")
         assert store.clip_count("siglip2") == 0 and store.all_clips("siglip2") == []
+
+
+class TestPhotosInPlaces:
+    def _seed(self):
+        for uid, place, ts in (("a", "Willems, Nord", 1), ("b", "Willems, Nord", 3), ("c", "Willemsville, X", 2),
+                               ("d", None, 4)):
+            store.upsert_photos([{"uid": uid, "name": uid, "media_type": "image/jpeg", "capture_time": ts}])
+            store.set_photo_done(uid, f"{uid}.webp", None, place)
+
+    def test_exact_place_match_by_date(self, tmp_db):
+        self._seed()
+        assert [r["uid"] for r in store.photos_in_places(["Willems, Nord"])] == ["b", "a"]
+        assert [r["uid"] for r in store.photos_in_places(["Willems, Nord"], oldest_first=True)] == ["a", "b"]
+        assert [r["uid"] for r in store.photos_in_places(["Willems, Nord"], limit=1, offset=1)] == ["a"]
+        assert store.photo_uids_in_places(["Willems, Nord", "Willemsville, X"]) == {"a", "b", "c"}
+
+    def test_empty_places_and_filters(self, tmp_db):
+        self._seed()
+        assert store.photos_in_places([]) == [] and store.photo_uids_in_places([]) == set()
+        store.set_archived("b", True)
+        assert store.photo_uids_in_places(["Willems, Nord"]) == {"a"}
+        assert store.photo_uids_in_places(["Willems, Nord"], date_from=2) == set()

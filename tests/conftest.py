@@ -129,6 +129,7 @@ def _reset_module_state():
         api._clip_cache_model = None
         import api_common
         api_common._serving_model_cache = None
+        api_common._city_index_cache = None
         api._bridge_health_cache = None
         api._indexer_proxy_cache = None
         api._indexer_proxy_client = None
