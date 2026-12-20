@@ -24,6 +24,8 @@ from store import (
     get_photos_batch,
     get_tags,
     map_markers,
+    parse_photo_cursor,
+    photo_cursor,
     photos_by_tag,
     place_stats,
     search_photos_by_place,
@@ -50,9 +52,12 @@ def api_photos(limit: int = 200, offset: int = 0, place: str | None = None,
                include_archived: bool = False, tag: str | None = None,
                after: int | None = None,
                person: list[int] | None = Query(None), date_from: int | None = None,
-               date_to: int | None = None,
+               date_to: int | None = None, cursor: str | None = None,
                user: CurrentUser = Depends(require_user)):
     """List photos with optional filters.
+
+    The default (unfiltered or favorites) grid also returns ``next_cursor``;
+    pass it back as ``cursor`` for the next page instead of ``offset``.
 
     ``person`` (repeatable: photos with all of them), ``date_from`` /
     ``date_to`` (epoch seconds), ``place``, ``tag`` and ``only_favorites``
@@ -70,10 +75,17 @@ def api_photos(limit: int = 200, offset: int = 0, place: str | None = None,
     elif place:
         rows = search_photos_by_place(place, limit=limit, offset=offset)
     else:
+        keyset = parse_photo_cursor(cursor) if cursor and after is None else None
+        if cursor and after is None and keyset is None:
+            raise HTTPException(400, "invalid cursor")
         rows = done_photos(limit=limit, offset=offset, before=before,
                             only_favorites=only_favorites,
                             include_archived=include_archived,
-                            user_id=user.id, after=after)
+                            user_id=user.id, after=after, cursor=keyset)
+        out = {"photos": api._user_photos(user.id, rows)}
+        if after is None:
+            out["next_cursor"] = photo_cursor(rows[-1]) if len(rows) == limit else None
+        return out
     return {"photos": api._user_photos(user.id, rows)}
 
 

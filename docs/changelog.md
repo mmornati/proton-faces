@@ -38,6 +38,9 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 
 ### Changed
 
+- **Cursor pagination for the photo grid** — `/api/photos` returns `next_cursor` and accepts `cursor` (keyset on capture time + uid), so scrolling deep into a large library no longer slows down, and archiving photos from a selection no longer makes the next page skip some.
+- **E2E smoke test in CI** — `scripts/e2e_smoke.py` starts a real server on a seeded database and drives the SPA with Playwright (desktop in English, phone in French).
+- **Login limiter shared across workers and restarts** — failure counters and lockouts are stored in SQLite instead of per-worker memory, so `UVICORN_WORKERS=N` no longer multiplies an attacker's budget by N and restarting the app no longer clears a lockout.
 - **E2E manifest verification is on by default** (`PROTON_DRIVE_SKIP_MANIFEST_VERIFICATION=0`). The Bun 1.2 hang it worked around no longer reproduces on Bun 1.4; set it to `1` only if full-res downloads hang on your account.
 - The `indexer` service has a compose healthcheck (`/healthz`).
 - Successful `/api/status`, `/api/health` and `/healthz` probes are no longer written to the access log.

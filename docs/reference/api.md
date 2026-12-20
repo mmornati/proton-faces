@@ -33,7 +33,8 @@ Authentication is via `Authorization: Bearer <token>`. Get a token from `POST /a
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| GET | `/api/photos?limit=200&offset=0` | read | Page of indexed photos (`{photos: [...]}`) |
+| GET | `/api/photos?limit=200&offset=0` | read | Page of indexed photos (`{photos: [...], next_cursor}`) |
+| GET | `/api/photos?limit=200&cursor=<next_cursor>` | read | Next page by keyset cursor (main grid and favorites): fast at any depth, no duplicates when photos arrive meanwhile. `400` on a malformed cursor |
 | GET | `/api/photos?place=Lille` | read | Photos from a place |
 | GET | `/api/photos?before=1716240000` | read | Photos captured before an epoch timestamp |
 | GET | `/api/photos?only_favorites=true` | read | Your favorites |
