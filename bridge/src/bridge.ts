@@ -37,7 +37,7 @@ import { ThumbnailType } from '@protontech/drive-sdk';
 import { mkdir, open, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { createRateLimiter, extractRetryAfter, noteRetryAfterIfPresent, RateLimitQueueFullError, type TokenBucket } from './rateLimit';
+import { createRateLimiter, extractRetryAfter, noteRetryAfterIfPresent, RateLimitQueueFullError, type TokenBucket, upstreamUnavailableRetryAfter } from './rateLimit';
 import { CACHE_FILE_GLOB, classifyMediaType, clearCacheFiles, exceedsVideoTempCap, headResponseHeaders, isValidUid, MAX_UID_BATCH, nodeToJson, parseJsonBody, parseRange, sanitizedErrorBody, STALE_WORK_FILE_GLOB, sweepStaleWorkFiles, withTimeoutSignal } from './helpers';
 
 const PORT = Number(process.env.PORT ?? 8090);
@@ -190,6 +190,20 @@ async function fetchTimeline(ctx: Awaited<ReturnType<typeof init>>, limiter: Tok
     // returned, a RateLimitQueueFullError inside start() can only truncate the
     // body — the top-level 503 + Retry-After handler is unreachable there.
     await limiter.acquire();
+    // Pull the first page before the 200 goes out: a Proton outage usually
+    // fails the very first request, and only here can it still become a
+    // proper 503 (later failures can only cut the stream short).
+    const timeline = ctx.photosSdk.iterateTimeline(signal)[Symbol.asyncIterator]();
+    const first = await timeline.next();
+    const items = (async function* () {
+        try {
+            if (first.done) return;
+            yield first.value;
+            for (let r = await timeline.next(); !r.done; r = await timeline.next()) yield r.value;
+        } finally {
+            await timeline.return?.();
+        }
+    })();
     const encoder = new TextEncoder();
     const stream = new ReadableStream<Uint8Array>({
         async start(controller) {
@@ -198,7 +212,7 @@ async function fetchTimeline(ctx: Awaited<ReturnType<typeof init>>, limiter: Tok
                 const uids: string[] = [];
                 let collected = 0;
                 let lastPing = Date.now();
-                for await (const item of ctx.photosSdk.iterateTimeline(signal)) {
+                for await (const item of items) {
                     if (limit > 0 && collected >= limit) {
                         break;
                     }
@@ -940,6 +954,22 @@ async function main(): Promise<void> {
                             headers: {
                                 'Retry-After': String(Math.max(1, Math.ceil(retryAfter))),
                                 'X-Error-Message': 'upstream rate limited',
+                            },
+                        },
+                    );
+                }
+                const unavailable = upstreamUnavailableRetryAfter(error);
+                if (unavailable !== null) {
+                    // Proton outage (5xx after the SDK's own retries, DNS
+                    // failure): transient 503, so the indexer backs off and
+                    // retries instead of logging an opaque 500.
+                    return Response.json(
+                        { ok: false, error: 'upstream unavailable — retry later', ref },
+                        {
+                            status: 503,
+                            headers: {
+                                'Retry-After': String(unavailable),
+                                'X-Error-Message': 'upstream unavailable',
                             },
                         },
                     );

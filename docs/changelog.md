@@ -8,6 +8,13 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 
 ### Fixed
 
+- **Archived photos are hidden from the Photos grid and from search again**, as documented: `GET /api/photos` now defaults to `include_archived=false`, and text and face search skip archived, hidden (duplicate) and deleted photos.
+- **Search results page past the first 200** — `/api/search` honours `offset` and the grid keeps loading results as you scroll (up to 1,000).
+- **Videos are searchable** — videos took the full-res path, which wrote a poster but never a CLIP embedding, so most videos never appeared in text search. A background job now embeds the poster of every done photo missing one.
+- **Startup no longer rebuilds three dropped indexes** on `photos` (favorited / archived / hidden) on every boot of every process.
+- **Proton outages surface as retryable 503s** instead of 500s / cut streams from the bridge; the indexer logs a one-line warning and retries next cycle instead of a traceback.
+- **Safe restore** — `restore_db.py` checks the backup's integrity and moves the live database *with its `-wal`/`-shm`* aside before restoring; the FAQ's `cp` recipe could replay a stale WAL onto the restored file.
+
 - **Admin schedule setter no longer silently ignores invalid values** — `PUT /api/admin/schedule` now returns `400` with the list of rejected fields (out-of-range hour/minute/keep, non-numeric values, non-boolean `enabled`) instead of keeping the old values and reporting success (issue #111).
 - **Scheduled backups no longer skip their minute** — the backup worker now catches up with a single backup if it was down at the scheduled time, instead of racing the exact `hh:mm` on its 60-second tick and silently missing the slot (issue #111).
 
@@ -22,6 +29,10 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 - **`scripts/capture_screenshots.py`** — Playwright-driven capture of every UI view (PNG screenshots + MP4 screencasts). Used to generate the docs assets.
 
 ### Changed
+
+- **E2E manifest verification is on by default** (`PROTON_DRIVE_SKIP_MANIFEST_VERIFICATION=0`). The Bun 1.2 hang it worked around no longer reproduces on Bun 1.4; set it to `1` only if full-res downloads hang on your account.
+- The `indexer` service has a compose healthcheck (`/healthz`).
+- Successful `/api/status`, `/api/health` and `/healthz` probes are no longer written to the access log.
 
 - **New public site.** GitHub Pages now serves a hand-built product page at the root (`website/`), an 80-second canvas film at [`/video/`](https://mmornati.github.io/proton-faces/video/) (English and French, no video file), and this documentation under [`/docs/`](https://mmornati.github.io/proton-faces/docs/) with a matching "viewfinder" skin. Old documentation URLs redirect to `/docs/`. Build locally with `scripts/build-site.sh`.
 - `compose.yml` now includes the demo profile services.

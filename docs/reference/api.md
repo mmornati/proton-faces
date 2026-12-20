@@ -38,7 +38,7 @@ Authentication is via `Authorization: Bearer <token>`. Get a token from `POST /a
 | GET | `/api/photos?before=1716240000` | read | Photos captured before an epoch timestamp |
 | GET | `/api/photos?only_favorites=true` | read | Your favorites |
 | GET | `/api/photos?tag=dog` | read | Photos carrying a tag |
-| GET | `/api/photos?include_archived=false` | read | Hide archived from the grid |
+| GET | `/api/photos?include_archived=true` | read | Include archived photos in the grid (hidden by default) |
 | GET | `/api/photos/archived` | read | Every archived photo |
 | GET | `/api/memories?month=&day=` | read | "On this day" photos (`{month, day, photos}`) |
 | GET | `/api/duplicates?limit=200` | read | Groups by sha1 (`{groups: [...]}`) |
@@ -96,7 +96,7 @@ Authentication is via `Authorization: Bearer <token>`. Get a token from `POST /a
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| GET | `/api/search?q=dog&limit=100` | read | CLIP text search |
+| GET | `/api/search?q=dog&limit=100&offset=0` | read | CLIP text search, paginated with `offset`; archived and hidden photos are left out |
 | POST | `/api/search/face` (multipart upload) | read | Face search by example |
 
 ## Admin: users

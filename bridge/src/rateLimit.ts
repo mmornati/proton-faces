@@ -243,3 +243,33 @@ export function noteRetryAfterIfPresent(limiter: TokenBucket, error: unknown): v
     const ra = extractRetryAfter(error);
     if (ra !== null) limiter.noteRetryAfter(ra);
 }
+/** Retry-After (s) suggested when Proton itself is down rather than throttling us. */
+export const UPSTREAM_UNAVAILABLE_RETRY_AFTER_S = 30;
+
+/**
+ * Seconds to wait when `err` says Proton is unavailable (SDK `ServerError`
+ * after its own retries, `APIHTTPError` with a 5xx, `RateLimitedError`, or a
+ * `ConnectionError` such as a DNS failure); null for anything else.
+ *
+ * Matched by error name, not by class, so this module stays free of SDK
+ * imports. `APICodeError` (also a `ServerError` subclass) is an API-level
+ * refusal, not an outage, and is deliberately not matched.
+ */
+export function upstreamUnavailableRetryAfter(err: unknown): number | null {
+    for (let e: unknown = err, depth = 0; e && typeof e === 'object' && depth < 4; depth++) {
+        const anyErr = e as { name?: string; statusCode?: number; cause?: unknown };
+        switch (anyErr.name) {
+            case 'ServerError':
+            case 'RateLimitedError':
+            case 'ConnectionError':
+                return UPSTREAM_UNAVAILABLE_RETRY_AFTER_S;
+            case 'APIHTTPError':
+                if (typeof anyErr.statusCode === 'number' && anyErr.statusCode >= 500) {
+                    return UPSTREAM_UNAVAILABLE_RETRY_AFTER_S;
+                }
+                return null;
+        }
+        e = anyErr.cause;
+    }
+    return null;
+}

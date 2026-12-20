@@ -324,6 +324,7 @@ let photoOffset = 0;
 let photoLoading = false;
 let photoDone = false;
 const photoPage = 200;
+const SEARCH_RESULT_CAP = 1000;
 const sentinelObserver = new IntersectionObserver((entries) => {
   if (entries[0].isIntersecting) {
     if (state.view === "people") loadMorePeople();
@@ -714,7 +715,7 @@ function renderPhotos(list, append) {
   }
   _bindGridDelegation(el);
   // sentinel for infinite scroll (Photos and Albums views)
-  if ((state.view === "photos" || state.view === "albums") && !state.q && !photoDone) {
+  if ((state.view === "photos" || state.view === "albums") && !photoDone) {
     let sentinel = $("#sentinel");
     if (!sentinel) {
       sentinel = document.createElement("div");
@@ -1440,24 +1441,23 @@ async function loadPhotos() {
     const rows = data.results || data.photos || [];
     renderPhotos(rows, false);
     state.photos = rows;
-    if (!state.q) {
-      photoOffset = rows.length;
-      if (rows.length < photoPage) photoDone = true;
-    } else {
-      photoDone = true; // search has no pagination for now
-    }
+    photoOffset = rows.length;
+    if (rows.length < photoPage || (state.q && photoOffset >= SEARCH_RESULT_CAP)) photoDone = true;
   } finally {
     if (src.type === "album") hideLoader();
   }
 }
 
 async function loadMorePhotos() {
-  if (state.q || photoLoading || photoDone) return;
+  if (photoLoading || photoDone) return;
   photoLoading = true;
+  const q = state.q;
   try {
     const src = state.photoSource || { type: "all" };
     let url;
-    if (src.type === "album") {
+    if (q) {
+      url = `/api/search?q=${encodeURIComponent(q)}&limit=${photoPage}&offset=${photoOffset}`;
+    } else if (src.type === "album") {
       url = `/api/albums/${encodeURIComponent(src.id)}/photos?limit=${photoPage}&offset=${photoOffset}`;
     } else if (src.type === "person") {
       url = `/api/people/${src.id}/photos?limit=${photoPage}&offset=${photoOffset}`;
@@ -1473,13 +1473,14 @@ async function loadMorePhotos() {
       url = `/api/photos?limit=${photoPage}&offset=${photoOffset}${state.beforeTs ? `&before=${state.beforeTs}` : ""}`;
     }
     const data = await api(url);
-    const rows = data.photos || [];
+    if (state.q !== q) return;
+    const rows = data.results || data.photos || [];
     if (rows.length) {
       renderPhotos(rows, true);
       state.photos = state.photos.concat(rows);
       photoOffset += rows.length;
     }
-    if (rows.length < photoPage) photoDone = true;
+    if (rows.length < photoPage || (q && photoOffset >= SEARCH_RESULT_CAP)) photoDone = true;
   } catch (e) {
     toast("Error loading more: " + e.message);
   } finally {

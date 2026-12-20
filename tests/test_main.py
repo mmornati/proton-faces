@@ -93,3 +93,34 @@ class TestUvicornWorkers:
         monkeypatch.setenv("RUN_INDEXER", "1")
         monkeypatch.setenv("UVICORN_WORKERS", "4")
         assert main._uvicorn_workers() == 1
+
+
+class TestQuietProbeFilter:
+    def _record(self, method, path, status):
+        import logging
+
+        return logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1,
+                                 '%s - "%s %s HTTP/%s" %d', ("1.2.3.4:5", method, path, "1.1", status), None)
+
+    def test_successful_probes_are_dropped(self):
+        f = main.QuietProbeFilter()
+        assert not f.filter(self._record("GET", "/api/status", 200))
+        assert not f.filter(self._record("GET", "/api/health?x=1", 200))
+        assert not f.filter(self._record("HEAD", "/healthz", 204))
+
+    def test_failures_and_other_routes_are_kept(self):
+        f = main.QuietProbeFilter()
+        assert f.filter(self._record("GET", "/api/status", 503))
+        assert f.filter(self._record("GET", "/api/photos", 200))
+        assert f.filter(self._record("POST", "/api/status", 200))
+
+    def test_unexpected_record_shape_is_kept(self):
+        import logging
+
+        f = main.QuietProbeFilter()
+        assert f.filter(logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, "plain", None, None))
+
+    def test_installed_on_uvicorn_access(self):
+        import logging
+
+        assert any(isinstance(x, main.QuietProbeFilter) for x in logging.getLogger("uvicorn.access").filters)

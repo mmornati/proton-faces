@@ -1154,3 +1154,50 @@ class TestStaleTempSweep:
         os.utime(keep, (past, past))
         assert indexer.sweep_stale_temp_files() == 1
         assert not old.exists() and fresh.exists() and keep.exists()
+
+
+class TestClipBackfill:
+    def _seed(self, app_settings, uid, media_type="video/mp4", thumb=True):
+        store.upsert_photos([{
+            "uid": uid, "name": f"{uid}.mp4", "media_type": media_type, "capture_time": 1,
+            "sha1": f"s-{uid}", "albums": [], "size": 1, "duration_sec": None,
+        }])
+        store.set_photo_done(uid, f"{uid}.webp", None, None)
+        if thumb:
+            Image.new("RGB", (32, 32), (1, 2, 3)).save(app_settings.thumb_dir / f"{uid}.webp", format="WEBP")
+
+    def test_embeds_done_photos_missing_clip(self, tmp_db, app_settings, monkeypatch):
+        self._seed(app_settings, "v1")
+        self._seed(app_settings, "v2")
+        store.insert_clip("v2", np.ones(512, dtype=np.float32).tobytes())
+        monkeypatch.setattr(indexer, "embed_pil", lambda img: np.full(512, 0.5, dtype=np.float32))
+        marked = []
+        monkeypatch.setattr(indexer, "_sidcar_mark_dirty", lambda: marked.append(1))
+        assert indexer._clip_backfill_once() == 1
+        assert store.clip_exists("v1")
+        assert marked
+        assert indexer._clip_backfill_once() == 0
+
+    def test_failed_thumbnail_is_skipped_not_retried(self, tmp_db, app_settings, monkeypatch):
+        self._seed(app_settings, "broken", thumb=False)
+        calls = []
+        monkeypatch.setattr(indexer, "embed_pil", lambda img: calls.append(1))
+        assert indexer._clip_backfill_once() == 0
+        assert "broken" in indexer._clip_backfill_failed
+        assert indexer._clip_backfill_once() == 0
+        assert not calls
+
+    def test_start_launches_backfill_thread(self, monkeypatch):
+        import threading
+        started = []
+        monkeypatch.setattr(threading.Thread, "start", lambda self: started.append(self.name))
+        monkeypatch.setattr(indexer, "init_db", lambda: None)
+        monkeypatch.setattr(indexer, "_db_conn", lambda: __import__("contextlib").nullcontext(
+            type("C", (), {"execute": lambda *a, **k: None})()))
+        monkeypatch.setattr(indexer, "backfill_fullres_images", lambda: 0)
+        monkeypatch.setattr(indexer, "reset_stuck_fullres", lambda retry_after_sec: (0, 0))
+        monkeypatch.setattr(indexer, "_rebuild_pending", lambda: None)
+        monkeypatch.setattr(indexer, "_sync_albums_once", lambda: None)
+        monkeypatch.setattr(indexer, "_record_threads", lambda threads: None)
+        indexer.start()
+        assert "clip-backfill" in started

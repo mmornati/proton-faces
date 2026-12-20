@@ -106,6 +106,19 @@ class TestTimelineIds:
         assert bc.timeline_ids() == [{"uid": "a"}]
 
 
+    @pytest.mark.parametrize("method", ["timeline_ids", "timeline"])
+    def test_upstream_outage_is_transient(self, client_factory, method):
+        def handler(req):
+            return httpx.Response(503, headers={"Retry-After": "30", "X-Error-Message": "upstream unavailable"},
+                                  json={"ok": False})
+
+        bc = client_factory(handler)
+        with pytest.raises(bridge_client.BridgeTransientError) as exc:
+            getattr(bc, method)()
+        assert exc.value.status_code == 503
+        assert exc.value.retry_after_sec == 30.0
+
+
 class TestNodes:
     def test_nodes_empty_returns_empty(self, client_factory):
         bc = client_factory(lambda req: httpx.Response(200))
