@@ -20,6 +20,7 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 
 ### Added
 
+- **French interface** — the UI follows the browser language (French or English) and the account menu switches it. The translations live in `static/i18n.js`, outside the SPA code.
 - **Search in French (and 50+ other languages)** — text queries go through a multilingual encoder distilled into CLIP's space (`clip-ViT-B-32-multilingual-v1`, int8 ONNX, pinned and checksummed), so "chien sur la plage" works without re-indexing. `SEARCH_MULTILINGUAL=0` restores the English-only encoder.
 - **Select several photos at once** — a check on each card (long-press on phones), Shift+click for a range; the bar at the bottom favorites, archives / unarchives, tags or downloads them all. Backed by `POST /api/photos/bulk`.
 - **Combined filters** — a Filters panel next to search narrows the grid (or a text search) by people (photos with *all* of them, e.g. two people together), place, tag, a month range and favorites. `GET /api/photos` and `GET /api/search` accept `person` (repeatable), `place`, `tag`, `date_from`, `date_to`, `only_favorites` together.
