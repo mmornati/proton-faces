@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import logging
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
 import api  # noqa: E402  (intentional: see api_common docstring)
 from auth import CurrentUser, require_role, require_user
@@ -19,6 +19,7 @@ from store import (
     count_places,
     done_photos,
     favorite_photo,
+    filtered_photos,
     get_photo,
     get_photos_batch,
     get_tags,
@@ -48,11 +49,23 @@ def api_photos(limit: int = 200, offset: int = 0, place: str | None = None,
                before: int | None = None, only_favorites: bool = False,
                include_archived: bool = False, tag: str | None = None,
                after: int | None = None,
+               person: list[int] | None = Query(None), date_from: int | None = None,
+               date_to: int | None = None,
                user: CurrentUser = Depends(require_user)):
-    """List photos with optional filters."""
+    """List photos with optional filters.
+
+    ``person`` (repeatable: photos with all of them), ``date_from`` /
+    ``date_to`` (epoch seconds), ``place``, ``tag`` and ``only_favorites``
+    combine; a single tag / place / favorites filter keeps its dedicated,
+    index-tuned query.
+    """
     limit = api._clamp_limit(limit)
     offset = api._clamp_offset(offset)
-    if tag:
+    simple = sum(bool(x) for x in (tag, place, only_favorites))
+    if person or date_from is not None or date_to is not None or simple > 1:
+        rows = filtered_photos(limit=limit, offset=offset, **api._photo_filters(
+            person, place, tag, date_from, date_to, only_favorites, user.id, include_archived))
+    elif tag:
         rows = photos_by_tag(tag, limit=limit, offset=offset)
     elif place:
         rows = search_photos_by_place(place, limit=limit, offset=offset)

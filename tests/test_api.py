@@ -1096,6 +1096,50 @@ class TestPhotos:
         r = client.get("/api/photos", params={"include_archived": True}, headers=headers)
         assert {p["uid"] for p in r.json()["photos"]} == {"p1", "p2"}
 
+    def _seed_filter_library(self):
+        a = store.create_person("Anna", None)
+        b = store.create_person("Bruno", None)
+        _seed_done_photo("both", capture_time=1_700_000_000, place="Lille, FR", tags=["mer"])
+        _seed_done_photo("anna", capture_time=1_600_000_000, place="Paris, FR")
+        _seed_done_photo("bruno", capture_time=1_650_000_000, place="Lille, FR", tags=["mer"])
+        _seed_done_photo("arch", capture_time=1_700_000_100, archived=1)
+        for uid, pids in (("both", (a, b)), ("anna", (a,)), ("bruno", (b,)), ("arch", (a, b))):
+            for pid in pids:
+                _seed_face(uid, person_id=pid)
+        return a, b
+
+    def test_filters_people_together(self, client, password_hash):
+        _seed_user(password_hash=password_hash)
+        a, b = self._seed_filter_library()
+        headers = _bearer(client)
+        r = client.get("/api/photos", params=[("person", a), ("person", b)], headers=headers)
+        assert [p["uid"] for p in r.json()["photos"]] == ["both"]
+        r = client.get("/api/photos", params={"person": a}, headers=headers)
+        assert [p["uid"] for p in r.json()["photos"]] == ["both", "anna"]
+
+    def test_filters_combine_place_tag_dates(self, client, password_hash):
+        _seed_user(password_hash=password_hash)
+        self._seed_filter_library()
+        headers = _bearer(client)
+        r = client.get("/api/photos", params={"place": "lille", "tag": "MER"}, headers=headers)
+        assert [p["uid"] for p in r.json()["photos"]] == ["both", "bruno"]
+        r = client.get("/api/photos", params={"place": "lille", "date_from": 1_680_000_000}, headers=headers)
+        assert [p["uid"] for p in r.json()["photos"]] == ["both"]
+        r = client.get("/api/photos", params={"date_to": 1_620_000_000}, headers=headers)
+        assert [p["uid"] for p in r.json()["photos"]] == ["anna"]
+
+    def test_search_within_filters(self, client, monkeypatch, password_hash):
+        _seed_user(password_hash=password_hash)
+        a, b = self._seed_filter_library()
+        for uid in ("both", "anna", "bruno", "arch"):
+            store.insert_clip(uid, _emb(5).tobytes())
+        monkeypatch.setattr(api, "embed_text", lambda text: _emb(5))
+        headers = _bearer(client)
+        r = client.get("/api/search", params=[("q", "x"), ("person", b)], headers=headers)
+        assert {p["uid"] for p in r.json()["results"]} == {"both", "bruno"}
+        r = client.get("/api/search", params={"q": "x", "place": "nowhere"}, headers=headers)
+        assert r.json()["results"] == []
+
     def test_bulk_favorite_archive_and_tags(self, client, password_hash):
         _seed_user(password_hash=password_hash)
         for uid in ("a", "b", "c"):

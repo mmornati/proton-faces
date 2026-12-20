@@ -96,6 +96,7 @@
   <div id="searchbar">
     <input id="q" placeholder="Search: &quot;dog&quot;, &quot;car&quot;, &quot;Lille&quot;, &quot;beach&quot;...">
     <button id="btn-search">Search</button>
+    <button id="btn-filter" class="secondary iconbtn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="Filters" title="Filter by people, place, tag and dates"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8.5V19l-4 2v-7.5z"/></svg><span class="lbl">Filters</span><span id="filtercount" hidden></span></button>
     <button id="btn-face" class="secondary" title="Find photos of a person from a photo on your computer">Search by example</button>
     <button id="btn-play" class="secondary iconbtn" type="button" title="Play these photos as a slideshow" aria-label="Play slideshow" hidden>
       <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5z"/></svg>
@@ -108,7 +109,27 @@
     </button>
   </div>
 </header>
+<div id="filterpanel" role="dialog" aria-label="Filters" hidden>
+  <div class="frow">
+    <label for="f-person">People <span class="fhint">photos with all of them</span></label>
+    <div id="f-people" class="fchips"></div>
+    <input id="f-person" type="text" placeholder="Add a person…" autocomplete="off">
+    <div id="f-person-sugg" class="fsugg" hidden></div>
+  </div>
+  <div class="frow"><label for="f-place">Place</label><input id="f-place" type="text" placeholder="City or country"></div>
+  <div class="frow"><label for="f-tag">Tag</label><select id="f-tag"><option value="">Any</option></select></div>
+  <div class="frow fdates">
+    <div><label for="f-from">From</label><input id="f-from" type="month"></div>
+    <div><label for="f-to">To</label><input id="f-to" type="month"></div>
+  </div>
+  <label class="fcheck"><input id="f-fav" type="checkbox"> Favorites only</label>
+  <div class="factions">
+    <button type="button" class="secondary" id="f-clear">Clear</button>
+    <button type="button" id="f-apply">Apply</button>
+  </div>
+</div>
 <main>
+  <div id="filterchips" hidden></div>
   <div id="counts"></div>
   <div id="mapwrap" style="display:none"><div id="map"></div></div>
   <div id="daterailwrap" style="display:none"><div id="daterail"></div></div>
@@ -1614,7 +1635,9 @@ async function loadPhotos() {
   if (src.type === "all" && !state.beforeTs) loadMemories(); else $("#memorieswrap").style.display = "none";
   let url;
   if (state.q) {
-    url = `/api/search?q=${encodeURIComponent(state.q)}&limit=${photoPage}&offset=0`;
+    url = `/api/search?q=${encodeURIComponent(state.q)}&limit=${photoPage}&offset=0${_filterQS()}`;
+  } else if (src.type === "filter") {
+    url = `/api/photos?limit=${photoPage}&offset=0${_filterQS()}`;
   } else if (src.type === "album") {
     url = `/api/albums/${encodeURIComponent(src.id)}/photos?limit=${photoPage}&offset=0`;
   } else if (src.type === "person") {
@@ -1663,7 +1686,9 @@ async function loadMorePhotos() {
     const src = state.photoSource || { type: "all" };
     let url;
     if (q) {
-      url = `/api/search?q=${encodeURIComponent(q)}&limit=${photoPage}&offset=${photoOffset}`;
+      url = `/api/search?q=${encodeURIComponent(q)}&limit=${photoPage}&offset=${photoOffset}${_filterQS()}`;
+    } else if (src.type === "filter") {
+      url = `/api/photos?limit=${photoPage}&offset=${photoOffset}${_filterQS()}`;
     } else if (src.type === "album") {
       url = `/api/albums/${encodeURIComponent(src.id)}/photos?limit=${photoPage}&offset=${photoOffset}`;
     } else if (src.type === "person") {
@@ -2890,6 +2915,7 @@ document.querySelectorAll("nav a").forEach((a) => {
     document.querySelectorAll("nav a").forEach((x) => x.classList.remove("active"));
     a.classList.add("active");
     state.view = a.dataset.view;
+    _resetFilters();
     // The count line belongs to the view: never carry "7 places" into
     // Albums or People. Views without their own count show library totals.
     $("#counts").textContent = "";
@@ -2951,7 +2977,7 @@ async function runSearch() {
     if (state.view === "people") return loadPeople("");
     if (state.view === "albums") return loadAlbums("");
     if (state.view === "places") return loadPlaces("");
-    state.photoSource = { type: "all" };
+    state.photoSource = _filtersActive() ? { type: "filter" } : { type: "all" };
     state.beforeTs = null;
     setViewTitle();
     return loadPhotos();
@@ -4624,6 +4650,168 @@ document.addEventListener("keydown", (e) => {
   set();
 })();
 
+// ----- Combined filters (people together, place, tag, dates, favorites) -----
+const _filters = { people: [], place: "", tag: "", from: "", to: "", fav: false };
+
+function _filtersActive() {
+  const f = _filters;
+  return !!(f.people.length || f.place || f.tag || f.from || f.to || f.fav);
+}
+
+function _monthStart(v) { const [y, m] = v.split("-").map(Number); return Math.floor(Date.UTC(y, m - 1, 1) / 1000); }
+function _monthEnd(v) { const [y, m] = v.split("-").map(Number); return Math.floor(Date.UTC(y, m, 1) / 1000) - 1; }
+
+function _filterQS() {
+  if (!_filtersActive()) return "";
+  const f = _filters, parts = [];
+  for (const p of f.people) parts.push(`person=${encodeURIComponent(p.id)}`);
+  if (f.place) parts.push(`place=${encodeURIComponent(f.place)}`);
+  if (f.tag) parts.push(`tag=${encodeURIComponent(f.tag)}`);
+  if (f.from) parts.push(`date_from=${_monthStart(f.from)}`);
+  if (f.to) parts.push(`date_to=${_monthEnd(f.to)}`);
+  if (f.fav) parts.push("only_favorites=1");
+  return "&" + parts.join("&");
+}
+
+function _renderFilterChips() {
+  const box = $("#filterchips");
+  const f = _filters, chips = [];
+  for (const p of f.people) chips.push([`person:${p.id}`, p.name]);
+  if (f.place) chips.push(["place", f.place]);
+  if (f.tag) chips.push(["tag", "#" + f.tag]);
+  if (f.from || f.to) chips.push(["dates", `${f.from || "…"} → ${f.to || "…"}`]);
+  if (f.fav) chips.push(["fav", "Favorites"]);
+  box.hidden = !chips.length;
+  box.innerHTML = chips.map(([k, label]) =>
+    `<span class="fchip">${esc(label)}<button type="button" data-k="${esc(k)}" aria-label="Remove filter ${esc(label)}">&times;</button></span>`
+  ).join("") + (chips.length ? '<button type="button" class="fclearall" data-k="all">Clear all</button>' : "");
+  const n = chips.length;
+  $("#filtercount").hidden = !n;
+  $("#filtercount").textContent = n ? ` · ${n}` : "";
+  $("#btn-filter").classList.toggle("on", n > 0);
+}
+
+function _resetFilters() {
+  Object.assign(_filters, { people: [], place: "", tag: "", from: "", to: "", fav: false });
+  _renderFilterChips();
+  closeFilterPanel();
+}
+
+async function _applyFilters() {
+  _renderFilterChips();
+  closeFilterPanel();
+  if (state.view !== "photos") {
+    document.querySelectorAll("nav a").forEach((x) => x.classList.remove("active"));
+    document.querySelector('nav a[data-view="photos"]').classList.add("active");
+    state.view = "photos";
+  }
+  state.beforeTs = null;
+  state.photoSource = _filtersActive() ? { type: "filter" } : { type: "all" };
+  $("#mapwrap").style.display = "none";
+  if (_filtersActive()) hideDateRail();
+  setViewTitle();
+  await loadPhotos();
+}
+
+function _paintPanelPeople() {
+  $("#f-people").innerHTML = _filters.people.map((p) =>
+    `<span class="fchip">${esc(p.name)}<button type="button" data-pid="${esc(String(p.id))}" aria-label="Remove ${esc(p.name)}">&times;</button></span>`
+  ).join("");
+}
+
+function openFilterPanel() {
+  const panel = $("#filterpanel");
+  $("#f-place").value = _filters.place;
+  $("#f-from").value = _filters.from;
+  $("#f-to").value = _filters.to;
+  $("#f-fav").checked = _filters.fav;
+  _paintPanelPeople();
+  api("/api/tags").then((d) => {
+    const sel = $("#f-tag");
+    const tags = (d.tags || []).map((t) => (typeof t === "string" ? t : t.tag || t.name)).filter(Boolean);
+    sel.innerHTML = '<option value="">Any</option>' + tags.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join("");
+    sel.value = _filters.tag;
+  }).catch(() => {});
+  panel.hidden = false;
+  $("#btn-filter").setAttribute("aria-expanded", "true");
+  $("#f-person").focus();
+}
+
+function closeFilterPanel() {
+  const panel = $("#filterpanel");
+  if (!panel || panel.hidden) return;
+  panel.hidden = true;
+  $("#f-person-sugg").hidden = true;
+  $("#btn-filter").setAttribute("aria-expanded", "false");
+}
+
+(() => {
+  let personDebounce = null;
+  $("#btn-filter").addEventListener("click", () => ($("#filterpanel").hidden ? openFilterPanel() : closeFilterPanel()));
+  $("#f-apply").addEventListener("click", () => {
+    _filters.place = $("#f-place").value.trim();
+    _filters.tag = $("#f-tag").value;
+    _filters.from = $("#f-from").value;
+    _filters.to = $("#f-to").value;
+    _filters.fav = $("#f-fav").checked;
+    _applyFilters();
+  });
+  $("#f-clear").addEventListener("click", () => {
+    Object.assign(_filters, { people: [], place: "", tag: "", from: "", to: "", fav: false });
+    _applyFilters();
+  });
+  $("#f-people").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-pid]");
+    if (!b) return;
+    _filters.people = _filters.people.filter((p) => String(p.id) !== b.dataset.pid);
+    _paintPanelPeople();
+  });
+  $("#f-person").addEventListener("input", (e) => {
+    clearTimeout(personDebounce);
+    const q = e.target.value.trim();
+    const sugg = $("#f-person-sugg");
+    if (!q) { sugg.hidden = true; return; }
+    personDebounce = setTimeout(async () => {
+      try {
+        const d = await api(`/api/people?q=${encodeURIComponent(q)}&limit=8`);
+        const taken = new Set(_filters.people.map((p) => p.id));
+        const rows = (d.people || []).filter((p) => p.name && !taken.has(p.id));
+        sugg.innerHTML = rows.map((p) =>
+          `<button type="button" data-pid="${esc(String(p.id))}" data-name="${esc(p.name)}">${esc(p.name)}</button>`
+        ).join("") || '<div class="fempty">No named person matches</div>';
+        sugg.hidden = false;
+      } catch (err) { sugg.hidden = true; }
+    }, 200);
+  });
+  $("#f-person-sugg").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-pid]");
+    if (!b || _filters.people.length >= 5) return;
+    _filters.people.push({ id: Number(b.dataset.pid), name: b.dataset.name });
+    $("#f-person").value = "";
+    $("#f-person-sugg").hidden = true;
+    _paintPanelPeople();
+    $("#f-person").focus();
+  });
+  $("#filterchips").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-k]");
+    if (!b) return;
+    const k = b.dataset.k;
+    if (k === "all") Object.assign(_filters, { people: [], place: "", tag: "", from: "", to: "", fav: false });
+    else if (k.startsWith("person:")) _filters.people = _filters.people.filter((p) => `person:${p.id}` !== k);
+    else if (k === "place") _filters.place = "";
+    else if (k === "tag") _filters.tag = "";
+    else if (k === "dates") { _filters.from = ""; _filters.to = ""; }
+    else if (k === "fav") _filters.fav = false;
+    _applyFilters();
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeFilterPanel(); });
+  document.addEventListener("click", (e) => {
+    const panel = $("#filterpanel");
+    if (panel.hidden || panel.contains(e.target) || e.target.closest("#btn-filter")) return;
+    closeFilterPanel();
+  });
+})();
+
 function setViewTitle() {
   const t = document.getElementById("viewtitle");
   if (!t) return;
@@ -4631,6 +4819,7 @@ function setViewTitle() {
   if (playBtn) playBtn.hidden = state.view !== "photos";
   const src = state.photoSource || {};
   if (src.type === "album" && src.name) { t.textContent = src.name; return; }
+  if (src.type === "filter") { t.textContent = "Filtered photos"; return; }
   const a = document.querySelector('nav a[data-view="' + state.view + '"]');
   t.textContent = (a && (a.dataset.label || a.textContent.trim())) || "Photos";
 }

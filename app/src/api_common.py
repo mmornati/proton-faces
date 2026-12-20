@@ -627,13 +627,32 @@ def _search_results(ranked: list, user_id: int) -> dict:
     return {"results": results, "total": len(results)}
 
 
-def _semantic_search(vec: np.ndarray, limit: int, user_id: int, offset: int = 0) -> dict:
+def _photo_filters(person, place, tag, date_from, date_to, only_favorites, user_id,
+                   include_archived: bool = False) -> dict:
+    """Keyword arguments for store.filtered_photos / filtered_photo_uids."""
+    return {
+        "person_ids": list(person or []), "place": place or None, "tag": tag or None,
+        "date_from": date_from, "date_to": date_to, "only_favorites": bool(only_favorites),
+        "user_id": user_id, "include_archived": include_archived,
+    }
+
+
+def _semantic_search(vec: np.ndarray, limit: int, user_id: int, offset: int = 0,
+                     allowed: set | None = None) -> dict:
+    """CLIP text search; `allowed` restricts the ranking to those uids (filters)."""
     limit = _clamp_search_limit(limit)
     offset = _clamp_offset(offset)
     uids, X = _get_clip_matrix()
     if X.size == 0:
         return {"results": [], "total": 0}
-    return _search_results(_ranked_visible(X @ vec, uids, limit, offset), user_id)
+    scores = X @ vec
+    if allowed is not None:
+        if not allowed:
+            return {"results": [], "total": 0}
+        mask = np.fromiter((u in allowed for u in uids), dtype=bool, count=len(uids))
+        idx = np.flatnonzero(mask)
+        return _search_results(_ranked_visible(scores[idx], [uids[i] for i in idx], limit, offset), user_id)
+    return _search_results(_ranked_visible(scores, uids, limit, offset), user_id)
 
 
 def _face_similarity(emb: np.ndarray, limit: int, user_id: int) -> dict:
