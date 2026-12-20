@@ -341,13 +341,45 @@ main { padding: 18px 24px 64px; min-width: 0; }
 .toast { position: fixed; bottom: 46px; left: 50%; transform: translateX(-50%); z-index: 400; background: var(--panel); border: 1px solid var(--border2); color: var(--text); padding: 10px 16px; border-radius: var(--radius-sm); box-shadow: var(--shadow-lg); font-size: 13px; display: flex; align-items: center; gap: 8px; max-width: 92vw; }
 .toast .spinner { width: 14px; height: 14px; flex: none; }
 
-/* ===== Date rail ===== */
-#daterailwrap { position: fixed; right: 0; top: 57px; bottom: 34px; width: 58px; z-index: 5; }
-#daterail { height: 100%; overflow-y: auto; padding: 8px 0; font-family: var(--mono); font-size: 10.5px; color: var(--muted); display: flex; flex-direction: column; align-items: center; gap: 2px; }
-#daterail .yr { font-size: 11px; font-weight: 700; color: var(--faint); letter-spacing: .08em; margin-top: 10px; text-align: center; }
-#daterail .mo { padding: 3px 10px; border-radius: 12px; cursor: pointer; text-align: center; }
-#daterail .mo:hover { color: var(--text); }
-#daterail .mo.active, #daterail .mo.expanded { background: var(--accent-soft); color: var(--accent-strong); }
+/* ===== Date scrubber + jump picker ===== */
+/* One slice per month along the rail, sized by photo count (see
+   renderDateRail). Desktop: hover previews the month, click or drag jumps.
+   Phones: a handle appears while scrolling; drag it to scrub, tap it to pick. */
+#daterailwrap { position: fixed; right: 0; top: calc(var(--topbar-h, 62px) + 10px); bottom: 46px; width: 64px; z-index: 6; }
+#daterail { --pos: 0%; position: relative; height: 100%; margin: 0 8px 0 4px; cursor: pointer; touch-action: none; user-select: none; -webkit-user-select: none; font-family: var(--mono); }
+#daterail::before { content: ""; position: absolute; right: 5px; top: 0; bottom: 0; width: 2px; border-radius: 2px; background: var(--border); }
+#daterail .dr-year { position: absolute; right: 14px; transform: translateY(-2px); font-size: 10.5px; font-weight: 650; letter-spacing: .02em; color: var(--muted); line-height: 1; pointer-events: none; white-space: nowrap; }
+#daterail .dr-year.dot { right: 4px; width: 4px; height: 4px; border-radius: 50%; background: var(--faint); transform: translateY(-1px); }
+#daterail:hover .dr-year:not(.dot) { color: var(--text); }
+#daterail .dr-pos { position: absolute; right: 0; top: var(--pos); width: 14px; height: 3px; margin-top: -1px; border-radius: 2px; background: var(--accent); pointer-events: none; transition: top .12s ease-out; }
+#daterail.dragging .dr-pos { transition: none; }
+#daterail .dr-hover { position: absolute; left: -4px; right: 0; height: 2px; margin-top: -1px; background: var(--accent-strong); pointer-events: none; opacity: 0; }
+#daterail .dr-hover span { position: absolute; right: calc(100% + 8px); top: 50%; transform: translateY(-50%); padding: 6px 10px; border-radius: var(--radius-xs); background: var(--panel); border: 1px solid var(--border2); box-shadow: var(--shadow); color: var(--text); font-family: var(--sans); font-size: 12.5px; font-weight: 620; white-space: nowrap; }
+#daterail.hovering .dr-hover, #daterail.dragging .dr-hover { opacity: 1; }
+#daterail .dr-handle { display: none; }
+body.has-daterail main { padding-right: 76px; }
+.grid > .monthsep .monthjump { display: inline-flex; align-items: center; gap: 6px; margin: -3px 0 -3px -7px; padding: 3px 7px; background: none; border: 1px solid transparent; border-radius: var(--radius-xs); color: inherit; font: inherit; letter-spacing: inherit; cursor: pointer; }
+.grid > .monthsep .monthjump svg { color: var(--muted); }
+.grid > .monthsep .monthjump:hover { background: var(--panel2); border-color: var(--border); filter: none; }
+.grid > .monthsep .monthjump:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#datejump { position: fixed; inset: 0; z-index: 210; display: flex; align-items: flex-start; justify-content: center; padding: 9vh 16px 16px; background: color-mix(in srgb, #000 48%, transparent); }
+#datejump[hidden] { display: none; }
+#datejump .dj-panel { width: min(540px, 100%); max-height: 78vh; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--border2); border-radius: var(--radius); box-shadow: var(--shadow-lg); overflow: hidden; }
+#datejump .dj-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+#datejump .dj-head h3 { margin: 0; font-size: 15px; font-weight: 680; }
+#datejump .dj-body { overflow-y: auto; padding: 4px 16px 16px; overscroll-behavior: contain; }
+#datejump .dj-year { padding: 10px 0 12px; border-bottom: 1px solid var(--border); }
+#datejump .dj-year:last-child { border-bottom: 0; }
+#datejump .dj-y { background: none; border: 0; padding: 4px 0; color: var(--text); font-size: 16px; font-weight: 720; letter-spacing: -.01em; }
+#datejump .dj-y:hover { color: var(--accent-strong); filter: none; }
+#datejump .dj-y span { margin-left: 6px; font-family: var(--mono); font-size: 11px; font-weight: 500; color: var(--faint); }
+#datejump .dj-months { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin-top: 6px; }
+#datejump .dj-mo { display: block; padding: 8px 0; text-align: center; border-radius: var(--radius-xs); border: 1px solid var(--border); background: var(--panel2); color: var(--text); font-size: 12.5px; font-weight: 580; text-transform: capitalize; }
+#datejump button.dj-mo:hover { border-color: var(--border2); background: var(--panel); filter: none; }
+#datejump .dj-mo.empty { border-color: transparent; background: transparent; color: var(--faint); opacity: .6; }
+#datejump .dj-mo.current { background: var(--accent-soft); color: var(--accent-strong); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+#datejump .dj-mo:focus-visible, #datejump .dj-y:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+body.dj-open { overflow: hidden; }
 
 /* ===== Statusbar ===== */
 #statusbar { position: fixed; left: 224px; right: 0; bottom: 0; z-index: 50; display: flex; align-items: center; gap: 14px; padding: 8px 24px; height: 32px; font-family: var(--mono); font-size: 11px; color: var(--muted); background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border-top: 1px solid var(--border); }
@@ -487,7 +519,25 @@ main { padding: 18px 24px 64px; min-width: 0; }
   .memgridwrap.open { display: block; }
   .people-grid { grid-template-columns: repeat(2, 1fr); gap: 10px; align-items: start; }
   .albums-grid, .places-grid, .dupgrid { grid-template-columns: repeat(2, 1fr); gap: 6px; }
-  #daterailwrap { display: none !important; }
+  #daterailwrap { top: calc(var(--topbar-h, 118px) + 8px); bottom: calc(78px + env(safe-area-inset-bottom)); width: 44px; pointer-events: none; }
+  #daterail { margin: 0; cursor: default; }
+  #daterail::before, #daterail .dr-year, #daterail .dr-pos { opacity: 0; transition: opacity .2s; }
+  #daterail.dragging::before, #daterail.dragging .dr-year { opacity: 1; }
+  #daterail .dr-year { right: 40px; padding: 2px 5px; border-radius: 4px; background: color-mix(in srgb, var(--bg) 80%, transparent); }
+  #daterail .dr-year.dot { right: 30px; padding: 0; }
+  #daterail::before { right: 20px; }
+  #daterail .dr-hover { left: auto; right: 0; width: 0; }
+  #daterail .dr-hover span { right: 44px; font-size: 14px; padding: 8px 12px; }
+  #daterail .dr-handle { position: absolute; right: 2px; top: var(--pos); display: grid; place-items: center; width: 36px; height: 48px; margin-top: -24px; padding: 0; border-radius: 24px; border: 1px solid var(--border2); background: var(--panel); color: var(--text); box-shadow: var(--shadow); pointer-events: auto; touch-action: none; visibility: hidden; opacity: 0; transition: opacity .2s, visibility 0s .2s; }
+  #daterailwrap.scrolling .dr-handle, #daterail.dragging .dr-handle, #daterail .dr-handle:focus-visible { visibility: visible; opacity: 1; transition: opacity .15s; }
+  #daterail.dragging .dr-handle { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+  body.has-daterail main { padding-right: 10px; }
+  #datejump { align-items: flex-end; padding: 0; }
+  #datejump .dj-panel { width: 100%; max-height: 82dvh; border-radius: 16px 16px 0 0; border-bottom: 0; padding-bottom: env(safe-area-inset-bottom); }
+  #datejump .dj-head .dj-close { min-width: 44px; min-height: 44px; }
+  #datejump .dj-months { grid-template-columns: repeat(4, 1fr); }
+  #datejump .dj-mo { min-height: 44px; display: grid; place-items: center; padding: 0; font-size: 14px; }
+  #datejump .dj-y { min-height: 44px; }
   #statusbar { display: none; }
   #detail { padding: 0; }
   #detail.open { display: block; }

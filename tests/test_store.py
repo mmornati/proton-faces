@@ -1167,6 +1167,12 @@ class TestPhotosQuery:
         assert [r["uid"] for r in favs] == ["p2"]
         before = store.done_photos(limit=10, before=2500)
         assert [r["uid"] for r in before] == ["p2", "p1"]
+        after = store.done_photos(limit=10, after=1000)
+        assert [r["uid"] for r in after] == ["p3", "p2"]
+        nearest = store.done_photos(limit=1, after=1000)
+        assert [r["uid"] for r in nearest] == ["p2"]
+        further = store.done_photos(limit=1, offset=1, after=1000)
+        assert [r["uid"] for r in further] == ["p3"]
         excluded = store.done_photos(limit=10, include_archived=False)
         assert [r["uid"] for r in excluded] == ["p3", "p2", "p1"]
 
@@ -1277,7 +1283,7 @@ class TestSargableQueries:
         store.set_photo_done("p1", "t.webp", None, None)
         plans = self._plans(
             "SELECT substr(date(capture_time, 'unixepoch'), 1, 7) AS ym, "
-            "MAX(capture_time) AS first_ts FROM photos INDEXED BY idx_photos_ym "
+            "MAX(capture_time) AS first_ts, COUNT(*) AS n FROM photos INDEXED BY idx_photos_ym "
             "WHERE status='done' AND thumb_path IS NOT NULL AND thumb_path != '' "
             "AND capture_time IS NOT NULL "
             "GROUP BY ym ORDER BY ym DESC LIMIT ?",
@@ -1562,6 +1568,7 @@ class TestDuplicatesAndMemories:
         anchors = store.photo_anchors()
         assert anchors[0]["ym"] == "2021-01"
         assert anchors[0]["first_ts"] == 1609459200
+        assert anchors[0]["n"] == 1
 
 
 class TestUsersAndTokens:

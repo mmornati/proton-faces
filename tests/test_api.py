@@ -1160,6 +1160,16 @@ class TestPhotos:
         r = client.get("/api/photos/anchors", headers=headers)
         assert r.status_code == 200
         assert r.json()["anchors"][0]["ym"] == "2023-11"
+        assert r.json()["anchors"][0]["n"] == 1
+
+    def test_photos_after(self, client, password_hash):
+        _seed_user(password_hash=password_hash)
+        _seed_done_photo("p1", capture_time=1000)
+        _seed_done_photo("p2", capture_time=2000)
+        _seed_done_photo("p3", capture_time=3000)
+        r = client.get("/api/photos?after=1000&limit=1", headers=_bearer(client))
+        assert r.status_code == 200
+        assert [p["uid"] for p in r.json()["photos"]] == ["p2"]
 
     def test_thumb(self, client, password_hash):
         _seed_user(password_hash=password_hash)
