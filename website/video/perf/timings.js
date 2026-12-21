@@ -3,64 +3,64 @@ window.PERF_TIMINGS = {
  "fr": [
   {
    "id": "intro",
-   "d": 8.15,
+   "d": 8.53,
    "say": [
     0.45,
-    7.4
+    7.78
    ],
    "text": "Quatre-vingt mille photos. Vingt-sept ans de souvenirs, chiffrés de bout en bout sur Proton Drive. Mais au quotidien, à quelle vitesse peut-on vraiment s'en servir ?"
   },
   {
    "id": "privacy",
-   "d": 6.78,
+   "d": 7.72,
    "say": [
     0.45,
-    6.03
+    6.97
    ],
    "text": "Pour cette démo, chaque photo et chaque nom est flouté. Les chiffres, eux, sont mesurés pour de vrai, dans le même navigateur."
   },
   {
    "id": "open",
-   "d": 9.0,
+   "d": 9.69,
    "say": [
     0.45,
-    7.55
+    8.94
    ],
    "text": "Ouvrir la bibliothèque. Sur Proton Drive, les premières vignettes arrivent après trois secondes et demie. Proton Faces remplit l'écran en une seconde et demie."
   },
   {
    "id": "jump",
-   "d": 10.0,
+   "d": 13.18,
    "say": [
     0.45,
-    8.85
+    12.43
    ],
    "text": "Remonter loin dans le temps. Proton Drive doit télécharger et déchiffrer chaque vignette : quatre à sept secondes de cases grises. Avec Proton Faces, un clic sur l'année, et tout est là en moins d'une demi-seconde."
   },
   {
    "id": "search",
-   "d": 11.05,
+   "d": 12.89,
    "say": [
     0.45,
-    10.3
+    12.14
    ],
    "text": "Chercher « plage ». Proton Drive ne cherche que dans les noms de fichiers, et seulement après une indexation locale. Proton Faces comprend ce que montre la photo : toutes les plages de vingt ans de vacances, en moins d'un dixième de seconde."
   },
   {
    "id": "faces",
-   "d": 10.0,
+   "d": 11.09,
    "say": [
     0.45,
-    8.84
+    10.34
    ],
    "text": "Et surtout, les visages. Cent quarante-quatre mille visages détectés, regroupés en onze mille personnes. Les treize mille photos d'une même personne s'ouvrent en moins d'une demi-seconde."
   },
   {
    "id": "albums",
-   "d": 6.5,
+   "d": 7.08,
    "say": [
     0.45,
-    5.48
+    6.33
    ],
    "text": "Les quatre cent cinquante-trois albums Proton sont là aussi, avec les lieux, les doublons et les souvenirs du jour."
   },
@@ -69,7 +69,7 @@ window.PERF_TIMINGS = {
    "d": 8.0,
    "say": [
     0.45,
-    4.33
+    5.36
    ],
    "text": "En résumé : deux à quinze fois plus rapide, et des fonctions que Proton Drive n'a pas encore."
   },
@@ -78,7 +78,7 @@ window.PERF_TIMINGS = {
    "d": 8.0,
    "say": [
     0.45,
-    4.83
+    5.62
    ],
    "text": "Proton garde vos photos chiffrées. Proton Faces, hébergé chez vous, vous aide à les retrouver."
   }

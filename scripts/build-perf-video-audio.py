@@ -16,7 +16,9 @@ Chatterbox Multilingual (chatterbox-tts, MIT, slower, more natural in French).
     # French with Chatterbox (pip install chatterbox-tts), English with Kokoro:
     python scripts/build-perf-video-audio.py --models . --engine fr=chatterbox
 
-Chatterbox sometimes mumbles past the end of a line, so listen to the result;
+Chatterbox's built-in voice is English and gives French an accent: pass
+--voice-ref with a few seconds of a native speaker (the film uses a CC-BY 4.0
+CML-TTS reader, see website/credits/). Chatterbox sometimes mumbles past the end of a line, so listen to the result;
 --takes DIR uses <lang>-<scene>.wav files from DIR instead of synthesizing.
 
 Needs ffmpeg on PATH for the MP3 encode.
@@ -85,6 +87,8 @@ SCENES = [
 ]
 
 VOICES = {"fr": ("ff_siwis", "fr-fr", 1.0), "en": ("af_heart", "en-us", 1.0)}
+# Spoken spellings for English names inside French lines; subtitles keep the real text.
+LEXICON = {"fr": {"Proton Drive": "Proton Draïv", "Proton Faces": "Proton Féïssiz"}}
 SR = 24000
 
 
@@ -94,7 +98,7 @@ def kokoro_speaker(models: Path):
 
     def say(line: str, lang: str) -> np.ndarray:
         voice, code, speed = VOICES[lang]
-        samples, sr = k.create(line, voice=voice, speed=speed, lang=code)
+        samples, sr = k.create(spoken(line, lang), voice=voice, speed=speed, lang=code)
         assert sr == SR
         return samples.astype(np.float32)
     return say
@@ -114,7 +118,13 @@ def load_take(path: Path) -> np.ndarray:
     return trim(wav)
 
 
-def chatterbox_speaker():
+def spoken(line: str, lang: str) -> str:
+    for word, said in LEXICON.get(lang, {}).items():
+        line = line.replace(word, said)
+    return line
+
+
+def chatterbox_speaker(voice_ref: Path | None):
     import perth
     if perth.PerthImplicitWatermarker is None:  # optional native dependency missing
         perth.PerthImplicitWatermarker = perth.DummyWatermarker
@@ -125,7 +135,8 @@ def chatterbox_speaker():
 
     def say(line: str, lang: str) -> np.ndarray:
         torch.manual_seed(7)
-        wav = m.generate(line, language_id=lang).squeeze(0).numpy().astype(np.float32)
+        wav = m.generate(spoken(line, lang), language_id=lang, temperature=0.65,
+                         audio_prompt_path=str(voice_ref) if voice_ref else None).squeeze(0).numpy().astype(np.float32)
         if m.sr != SR:
             import torchaudio
             wav = torchaudio.functional.resample(torch.from_numpy(wav), m.sr, SR).numpy()
@@ -139,6 +150,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--models", type=Path, default=Path("."), help="folder with kokoro-v1.0.onnx and voices-v1.0.bin")
     ap.add_argument("--takes", type=Path, help="folder of picked takes, <lang>-<scene>.wav, used when present")
+    ap.add_argument("--voice-ref", type=Path, help="short native recording Chatterbox should sound like")
     ap.add_argument("--engine", action="append", default=[], metavar="LANG=ENGINE",
                     help="kokoro (default) or chatterbox, e.g. --engine fr=chatterbox")
     args = ap.parse_args()
@@ -149,7 +161,7 @@ def main() -> None:
     for li, lang in enumerate(("fr", "en")):
         name = engines[lang]
         if name not in speakers:
-            speakers[name] = kokoro_speaker(args.models) if name == "kokoro" else chatterbox_speaker()
+            speakers[name] = kokoro_speaker(args.models) if name == "kokoro" else chatterbox_speaker(args.voice_ref)
         say = speakers[name]
         sr = SR
         track: list[np.ndarray] = []
