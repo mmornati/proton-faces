@@ -137,6 +137,7 @@ nav:
       - Troubleshooting: reference/troubleshooting.md
   - Changelog: changelog.md
   - Film: https://mmornati.github.io/proton-faces/video/
+  - Benchmark film: https://mmornati.github.io/proton-faces/video/performance.html
 
 # Page views, counted without cookies on the author's server (see assets/hit.js).
 extra_javascript:
