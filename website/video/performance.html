@@ -1,0 +1,690 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proton Drive vs Proton Faces: a big library, timed</title>
+<meta name="description" content="80,290 photos, timed in the same browser: Proton Drive web next to Proton Faces. Photos and names are blurred; every frame is drawn in JavaScript.">
+<meta name="theme-color" content="#050505">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<style>
+  @font-face { font-family: "Archivo"; src: url("../assets/fonts/archivo-latin.woff2") format("woff2"); font-weight: 100 900; font-stretch: 62% 125%; font-display: block; }
+  @font-face { font-family: "Martian Mono"; src: url("../assets/fonts/martian-mono-latin.woff2") format("woff2"); font-weight: 100 800; font-stretch: 75% 112.5%; font-display: block; }
+  :root { --ink: #050505; --panel: #111; --line: rgba(244,244,242,.18); --glass: #f4f4f2; --dim: #b1b2ae; --lock: #52d273; --on-lock: #03140a; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--ink); color: var(--glass); font: 15px/1.5 Archivo, system-ui, sans-serif; }
+  ::selection { background: var(--lock); color: var(--on-lock); }
+  main { max-width: 1280px; margin: 0 auto; padding: 22px 16px 40px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 14px; }
+  h1 { font: 800 1.35rem/1.2 Archivo, sans-serif; font-stretch: 125%; text-transform: uppercase; letter-spacing: -0.01em; margin: 0; }
+  header a { color: var(--dim); font: 500 12px "Martian Mono", monospace; letter-spacing: .06em; text-transform: uppercase; text-underline-offset: .25em; }
+  header a:hover { color: var(--glass); }
+  .stage { position: relative; aspect-ratio: 16 / 9; width: 100%; background: #000; overflow: hidden; border: 1px solid var(--line); }
+  canvas { display: block; width: 100%; height: 100%; cursor: pointer; }
+  .bar { display: flex; align-items: center; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
+  button, select { font: 600 12px "Martian Mono", monospace; letter-spacing: .06em; text-transform: uppercase; color: var(--glass); background: var(--panel); border: 1px solid var(--line); border-radius: 2px; padding: 9px 14px; cursor: pointer; }
+  button:hover, select:hover { border-color: var(--glass); }
+  button.primary { background: var(--lock); border-color: var(--lock); color: var(--on-lock); min-width: 96px; }
+  button[aria-pressed="false"] { color: var(--dim); }
+  :focus-visible { outline: 2px solid var(--lock); outline-offset: 2px; }
+  input[type=range] { flex: 1 1 240px; accent-color: var(--lock); }
+  .time { font: 12px "Martian Mono", monospace; color: var(--dim); min-width: 104px; text-align: right; font-variant-numeric: tabular-nums; }
+  .note { margin-top: 16px; font-size: 14px; color: var(--dim); max-width: 78ch; }
+  .note code { font: 12px "Martian Mono", monospace; color: var(--lock); }
+  body.embed main, body.capture main { max-width: none; padding: 0; }
+  body.embed header, body.embed .note, body.capture header, body.capture .bar, body.capture .note { display: none; }
+  body.embed .stage, body.capture .stage { border: 0; }
+  body.embed { overflow: hidden; }
+  body.embed .stage { height: calc(100vh - 44px); aspect-ratio: auto; }
+  body.embed .bar { margin: 0; padding: 6px 8px; background: #000; gap: 8px; }
+  body.embed .bar button, body.embed .bar select { padding: 6px 10px; }
+</style>
+  <!-- Page views, counted without cookies on the author's server (see /proton-faces/docs/assets/hit.js). -->
+  <script src="/proton-faces/docs/assets/hit.js" defer></script>
+  <script src="perf/timings.js"></script>
+</head>
+<body>
+<main>
+  <header>
+    <h1 id="title">Proton Drive vs Proton Faces</h1>
+    <a id="back" href="../">Back to the site</a>
+  </header>
+  <div class="stage"><canvas id="c" role="img" aria-label="Animated comparison of Proton Drive and Proton Faces on a large photo library" width="1920" height="1080"></canvas></div>
+  <div class="bar">
+    <button id="play" class="primary" type="button">Play</button>
+    <input id="seek" type="range" min="0" max="1000" value="0" step="1" aria-label="Position">
+    <span class="time" id="time">0:00 / 1:30</span>
+    <select id="lang" aria-label="Language">
+      <option value="en">English</option>
+      <option value="fr">Français</option>
+    </select>
+    <button id="mute" type="button" aria-pressed="true">Voice</button>
+    <button id="subs" type="button" aria-pressed="true">Subtitles</button>
+    <button id="full" type="button">Full screen</button>
+  </div>
+  <p class="note" id="note"></p>
+</main>
+<audio id="vo" preload="auto"></audio>
+
+<script>
+"use strict";
+/* Every frame is a pure function of time: render(t) repaints the whole canvas
+ * from t (seconds), so playback, seeking and frame-by-frame export
+ * (window.renderFrame) give identical images. Scene lengths come from
+ * perf/timings.js, written by scripts/build-perf-video-audio.py so the picture
+ * follows the voice-over. */
+
+const W = 1280, H = 720;
+const params = new URLSearchParams(location.search);
+const RES = { "720": 1, "1080": 1.5, "1440": 2, "2160": 3 }[params.get("res") || "1080"] || 1.5;
+if (params.has("capture")) document.body.classList.add("capture");
+if (params.has("embed")) document.body.classList.add("embed");
+
+const canvas = document.getElementById("c");
+canvas.width = W * RES; canvas.height = H * RES;
+const ctx = canvas.getContext("2d");
+
+const C = {
+  ink: "#050505", ink2: "#0c0c0c", ink3: "#161616", line: "rgba(244,244,242,0.16)", line2: "rgba(244,244,242,0.3)",
+  glass: "#f4f4f2", dim: "#b1b2ae", faint: "#7c7d79", lock: "#52d273", onLock: "#03140a", flash: "#ff6a2b", proton: "#8a6cff",
+};
+const DISPLAY = "Archivo, sans-serif", MONO = '"Martian Mono", monospace';
+
+/* ------------------------------------------------------------ measurements
+ * Taken on 21 Dec 2026 from the same Mac and Chrome, one after the other.
+ * Library: 80,290 photos. Proton Faces runs on an Intel N100 at home. */
+const M = {
+  photos: 80290, years: 27, faces: 144840, people: 11164, albums: 453, person: 13289,
+  pdOpen: 3.4, pfOpen: 1.4,          // first thumbnails after a cold page load
+  pdJump: [4.2, 7.1], pfJump: 0.35,  // jump far back: until the screen is filled
+  pfSearch: 0.09, pfPerson: 0.4,     // median of 3 runs
+};
+
+/* ------------------------------------------------------------ strings */
+const STR = {
+  en: {
+    title: "Proton Drive vs Proton Faces", back: "Back to the site", play: "Play", pause: "Pause", full: "Full screen",
+    voice: "Voice", subs: "Subtitles",
+    note: "Timed on 21 Dec 2026 in the same Chrome on the same Mac: Proton Drive web next to Proton Faces (Intel N100 at home), on a library of 80,290 photos. Every photo and name is blurred and the address is hidden. Every frame is drawn in JavaScript; the voice is generated with Kokoro. Space: play/pause, arrows: ±5 s. URL parameters: <code>?lang=fr</code>, <code>?t=30</code>, <code>?subs=0</code>.",
+    kicker: "A real library, timed", t1a: "80,290 photos.", t1b: "How fast", t1c: "can you use them?",
+    stats: ["27 years", "144,840 faces", "453 albums"],
+    pd: "Proton Drive · web", pf: "Proton Faces · at home",
+    blurTitle: "Nothing private on screen", blurList: ["Photos blurred", "Names blurred", "Address hidden"],
+    blurNote: "Same Mac · same Chrome · 21 Dec 2026",
+    hOpen: "Open the library", sOpen: "Cold page load, until the first thumbnails show",
+    hJump: "Jump far back in time", sJump: "Until the screen is filled again",
+    hSearch: "Search “plage” (beach)", sSearch: "One word, 80,290 photos",
+    pdSearchNote: "File names only, after a local index", pfSearchNote: "Understands what the photo shows",
+    hFaces: "Faces, found and grouped", sFaces: "Computed at home, never sent anywhere",
+    facesL: "faces found", peopleL: "people", personL: "photos of one person",
+    pdFaces: "Proton Drive", pdFacesNote: "No face recognition. “Selfies” and “Portraits” come from camera metadata.",
+    hAlbums: "Everything else is there too", chips: ["453 Proton albums", "Places", "Duplicates", "On this day", "Search by example"],
+    hScore: "In short",
+    rows: [["Open the library", "3.4 s", "1.4 s"], ["Jump far back", "4–7 s", "0.35 s"], ["Search “beach”", "file names", "0.09 s"],
+           ["Faces", "—", "144,840"], ["People", "—", "11,164"]],
+    colTask: "Task", end: "Self-hosted · open source · your photos stay encrypted on Proton",
+    disclaimer: "Times measured on 21 Dec 2026 over a home connection; they depend on the network and the machine.",
+    timer: "s", waiting: "decrypting…", na: "not available",
+  },
+  fr: {
+    title: "Proton Drive face à Proton Faces", back: "Retour au site", play: "Lecture", pause: "Pause", full: "Plein écran",
+    voice: "Voix", subs: "Sous-titres",
+    note: "Mesuré le 21/12/2026 dans le même Chrome, sur le même Mac : Proton Drive web à côté de Proton Faces (Intel N100 à la maison), sur une bibliothèque de 80 290 photos. Chaque photo et chaque nom est flouté, l'adresse est masquée. Chaque image est dessinée en JavaScript ; la voix est générée avec Kokoro. Espace : lecture/pause, flèches : ±5 s. Paramètres d'URL : <code>?lang=en</code>, <code>?t=30</code>, <code>?subs=0</code>.",
+    kicker: "Une vraie bibliothèque, chronométrée", t1a: "80 290 photos.", t1b: "À quelle vitesse", t1c: "s'en sert-on ?",
+    stats: ["27 ans", "144 840 visages", "453 albums"],
+    pd: "Proton Drive · web", pf: "Proton Faces · à la maison",
+    blurTitle: "Rien de privé à l'écran", blurList: ["Photos floutées", "Noms floutés", "Adresse masquée"],
+    blurNote: "Même Mac · même Chrome · 21/12/2026",
+    hOpen: "Ouvrir la bibliothèque", sOpen: "Chargement à froid, jusqu'aux premières vignettes",
+    hJump: "Remonter loin dans le temps", sJump: "Jusqu'à ce que l'écran soit rempli",
+    hSearch: "Chercher « plage »", sSearch: "Un mot, 80 290 photos",
+    pdSearchNote: "Noms de fichiers seulement, après indexation locale", pfSearchNote: "Comprend ce que montre la photo",
+    hFaces: "Les visages, trouvés et regroupés", sFaces: "Calculé à la maison, rien n'est envoyé ailleurs",
+    facesL: "visages détectés", peopleL: "personnes", personL: "photos d'une même personne",
+    pdFaces: "Proton Drive", pdFacesNote: "Pas de reconnaissance faciale. « Selfies » et « Portraits » viennent des métadonnées de l'appareil.",
+    hAlbums: "Tout le reste est là aussi", chips: ["453 albums Proton", "Lieux", "Doublons", "Ce jour-là", "Recherche par l'exemple"],
+    hScore: "En résumé",
+    rows: [["Ouvrir la bibliothèque", "3,4 s", "1,4 s"], ["Remonter loin", "4–7 s", "0,35 s"], ["Chercher « plage »", "noms de fichiers", "0,09 s"],
+           ["Visages", "—", "144 840"], ["Personnes", "—", "11 164"]],
+    colTask: "Tâche", end: "Auto-hébergé · open source · vos photos restent chiffrées sur Proton",
+    disclaimer: "Temps mesurés le 21/12/2026 sur une connexion domestique ; ils varient selon le réseau et la machine.",
+    timer: "s", waiting: "déchiffrement…", na: "indisponible",
+  },
+};
+let lang = params.get("lang") === "fr" ? "fr" : (params.get("lang") === "en" ? "en" : ((navigator.language || "").toLowerCase().startsWith("fr") ? "fr" : "en"));
+let S = STR[lang];
+const num = (v, d = 1) => v.toFixed(d).replace(".", lang === "fr" ? "," : ".");
+const big = v => Math.round(v).toLocaleString(lang === "fr" ? "fr-FR" : "en-US").replace(/\u202f|\u00a0/g, lang === "fr" ? " " : ",");
+
+/* ------------------------------------------------------------ images */
+const IMG = {};
+const SHOTS = ["pf-home", "pf-picker", "pf-2008", "pf-search", "pf-people", "pf-albums", "pd-home", "pd-wait", "pd-2023", "pd-search"];
+const SW = 1480, SH = 725; // screenshot size
+const imagesReady = Promise.all(SHOTS.map(k => new Promise(res => {
+  const im = new Image(); im.onload = im.onerror = () => res(); im.src = `perf/${k}.jpg`; IMG[k] = im;
+})));
+
+/* ------------------------------------------------------------ helpers */
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const seg = (t, a, b) => clamp((t - a) / (b - a), 0, 1);
+const outCubic = p => 1 - Math.pow(1 - p, 3);
+const outExpo = p => (p >= 1 ? 1 : 1 - Math.pow(2, -10 * p));
+const inOut = p => (p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2);
+const lerp = (a, b, p) => a + (b - a) * p;
+
+function font(weight, size, family, stretch) {
+  ctx.font = `${weight} ${size}px ${family}`;
+  if ("fontStretch" in ctx) ctx.fontStretch = stretch || "normal";
+}
+function text(s, x, y, o = {}) {
+  ctx.save();
+  font(o.weight || 400, o.size || 20, o.font || DISPLAY, o.stretch);
+  ctx.fillStyle = o.color || C.glass;
+  ctx.globalAlpha *= o.alpha == null ? 1 : o.alpha;
+  ctx.textAlign = o.align || "left";
+  ctx.textBaseline = o.baseline || "alphabetic";
+  if ("letterSpacing" in ctx && o.spacing) ctx.letterSpacing = o.spacing;
+  const str = o.upper ? s.toUpperCase() : s;
+  ctx.fillText(str, x, y);
+  const w = ctx.measureText(str).width;
+  ctx.restore();
+  return w;
+}
+function measure(s, o = {}) {
+  ctx.save(); font(o.weight || 400, o.size || 20, o.font || DISPLAY, o.stretch);
+  if ("letterSpacing" in ctx && o.spacing) ctx.letterSpacing = o.spacing;
+  const w = ctx.measureText(o.upper ? s.toUpperCase() : s).width; ctx.restore(); return w;
+}
+function display(s, x, y, size, o = {}) {
+  const base = { weight: 800, size, stretch: "expanded", upper: true, spacing: "-0.5px", ...o };
+  const max = o.max || W - 144;
+  const w = measure(s, base);
+  if (w > max) base.size = Math.floor(size * max / w);
+  return text(s, x, y, base);
+}
+function mono(s, x, y, o = {}) {
+  return text(s, x, y, { font: MONO, size: 13, weight: 500, stretch: "semi-condensed", spacing: "1px", ...o });
+}
+function rect(x, y, w, h, color, alpha = 1) { ctx.save(); ctx.globalAlpha *= alpha; ctx.fillStyle = color; ctx.fillRect(x, y, w, h); ctx.restore(); }
+function strokeRect(x, y, w, h, color, lw = 1, alpha = 1) {
+  ctx.save(); ctx.globalAlpha *= alpha; ctx.strokeStyle = color; ctx.lineWidth = lw; ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1); ctx.restore();
+}
+function tag(s, x, y, o = {}) {
+  const size = o.size || 12;
+  const w = measure(s, { font: MONO, size, weight: 600, stretch: "semi-condensed", spacing: "1px", upper: true }) + 16;
+  const xx = o.align === "right" ? x - w : x;
+  ctx.save(); ctx.globalAlpha *= o.alpha == null ? 1 : o.alpha;
+  ctx.fillStyle = o.bg || C.lock; ctx.fillRect(xx, y, w, size + 13);
+  ctx.restore();
+  mono(s, xx + 8, y + size + 5, { size, weight: 600, color: o.color || C.onLock, upper: true, alpha: o.alpha });
+  return w;
+}
+function wrapLines(s, maxW, o) {
+  const words = s.split(" "), lines = []; let line = "";
+  for (const w of words) {
+    const test = line ? line + " " + w : w;
+    if (measure(test, o) > maxW && line) { lines.push(line); line = w; } else line = test;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+function wrap(s, x, y, maxW, lh, o = {}) {
+  wrapLines(s, maxW, o).forEach((l, i) => text(l, x, y + i * lh, o));
+}
+function typed(s, k) { return s.slice(0, Math.floor(s.length * clamp(k, 0, 1))); }
+function heading(a, b, t, o = {}) {
+  const k = outExpo(seg(t, 0.1, 0.8));
+  const x = o.x == null ? 72 : o.x, y = o.y == null ? 104 : o.y;
+  display(a, x, y + (1 - k) * 16, o.size || 40, { alpha: k });
+  if (b) mono(b.toUpperCase(), x + 2, y + 30 + (1 - k) * 16, { size: 12, color: C.dim, alpha: outExpo(seg(t, 0.3, 1.0)), spacing: "1.5px" });
+}
+function icon(name, x, y, s, color, lw = 1.6) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(s / 24, s / 24);
+  ctx.strokeStyle = color; ctx.lineWidth = lw * 24 / s; ctx.lineJoin = "round"; ctx.lineCap = "round"; ctx.beginPath();
+  if (name === "lock") { ctx.rect(5, 10, 14, 10); ctx.moveTo(8, 10); ctx.lineTo(8, 7); ctx.arc(12, 7, 4, Math.PI, 0); ctx.lineTo(16, 10); }
+  if (name === "eye") { ctx.moveTo(2, 12); ctx.quadraticCurveTo(12, 2, 22, 12); ctx.quadraticCurveTo(12, 22, 2, 12); ctx.moveTo(15, 12); ctx.arc(12, 12, 3, 0, 7); ctx.moveTo(4, 20); ctx.lineTo(20, 4); }
+  if (name === "search") { ctx.arc(11, 11, 6.5, 0, 7); ctx.moveTo(16, 16); ctx.lineTo(20.5, 20.5); }
+  if (name === "check") { ctx.moveTo(5, 12.5); ctx.lineTo(10, 17.5); ctx.lineTo(19, 7); }
+  if (name === "cross") { ctx.moveTo(6, 6); ctx.lineTo(18, 18); ctx.moveTo(18, 6); ctx.lineTo(6, 18); }
+  ctx.stroke(); ctx.restore();
+}
+function flash(t, t0, dur = 0.4) {
+  const p = seg(t, t0, t0 + dur);
+  if (p <= 0 || p >= 1) return;
+  const a = p < 0.1 ? p / 0.1 : 1 - outCubic((p - 0.1) / 0.9);
+  rect(0, 0, W, H, "#fff", a * 0.6);
+}
+
+/* A browser window holding a blurred screenshot. The address bar is masked on
+ * purpose: the real URL is never drawn. Returns a mapper from screenshot
+ * pixels to canvas pixels for overlays. */
+function win(x, y, w, shot, o = {}) {
+  const bar = 26, s = w / SW, h = Math.round(SH * s) + bar;
+  const a = o.alpha == null ? 1 : o.alpha;
+  ctx.save(); ctx.globalAlpha *= a;
+  ctx.shadowColor = "rgba(0,0,0,0.6)"; ctx.shadowBlur = 30; ctx.shadowOffsetY = 10;
+  rect(x, y, w, h, "#1b1b1d");
+  ctx.shadowColor = "transparent";
+  ["#ff5f57", "#febc2e", "#28c840"].forEach((c, i) => { ctx.fillStyle = c; ctx.beginPath(); ctx.arc(x + 14 + i * 14, y + bar / 2, 4, 0, 7); ctx.fill(); });
+  const ux = x + 66, uw = Math.min(260, w - 140);
+  rect(ux, y + 5, uw, bar - 10, "#2a2a2d");
+  icon("lock", ux + 6, y + 7, 12, C.dim, 2);
+  for (let i = 0; i < Math.floor((uw - 34) / 9); i++) { ctx.fillStyle = "rgba(244,244,242,0.35)"; ctx.beginPath(); ctx.arc(ux + 26 + i * 9, y + bar / 2, 2, 0, 7); ctx.fill(); }
+  const im = IMG[shot];
+  const zoom = o.zoom || 1, fx = o.fx == null ? 0 : o.fx, fy = o.fy == null ? 0 : o.fy;
+  ctx.beginPath(); ctx.rect(x, y + bar, w, h - bar); ctx.clip();
+  if (im && im.naturalWidth) {
+    const dw = w * zoom, dh = (h - bar) * zoom;
+    ctx.drawImage(im, x - (dw - w) * fx, y + bar - (dh - (h - bar)) * fy, dw, dh);
+  } else rect(x, y + bar, w, h - bar, C.ink3);
+  const map = (px, py) => [x - (w * zoom - w) * fx + px * s * zoom, y + bar - ((h - bar) * zoom - (h - bar)) * fy + py * s * zoom];
+  if (o.over) o.over(map, s * zoom);
+  ctx.restore();
+  strokeRect(x, y, w, h, C.line, 1, a);
+  return { x, y, w, h, s, map };
+}
+/* Grey placeholder boxes, drawn over the grid area of a screenshot. */
+function placeholders(map, sc, area, cols, rowH, gap, color, pulse) {
+  const [ax, ay, aw, ah] = area;
+  const [x0, y0] = map(ax, ay), [x1, y1] = map(ax + aw, ay + ah);
+  ctx.save(); ctx.beginPath(); ctx.rect(x0, y0, x1 - x0, y1 - y0); ctx.clip();
+  rect(x0, y0, x1 - x0, y1 - y0, color.bg);
+  const cw = (aw - gap * (cols - 1)) / cols;
+  for (let r = 0; r * (rowH + gap) < ah; r++) for (let c = 0; c < cols; c++) {
+    const [bx, by] = map(ax + c * (cw + gap), ay + r * (rowH + gap));
+    ctx.globalAlpha = 0.75 + 0.25 * Math.sin(pulse * 5 + c * 0.6 + r);
+    ctx.fillStyle = color.box; ctx.fillRect(bx, by, cw * sc, rowH * sc);
+  }
+  ctx.restore();
+}
+/* Stopwatch: runs from t0 at real speed, stops at `stop` seconds. */
+function stopwatch(t, t0, stop, x, y, color, o = {}) {
+  const el = clamp(t - t0, 0, stop);
+  const done = t - t0 >= stop;
+  const label = o.label && done ? o.label : `${num(el, el < 1 ? 2 : 1)} ${S.timer}`;
+  const w = Math.max(150, measure(label, { font: MONO, size: 30, weight: 700 }) + 64);
+  const xx = o.align === "right" ? x - w : x;
+  rect(xx, y, w, 50, done ? color : "rgba(10,10,10,0.88)");
+  strokeRect(xx, y, w, 50, color, 1.5);
+  ctx.save(); ctx.strokeStyle = done ? C.onLock : color; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(xx + 24, y + 25, 11, 0, 7); ctx.moveTo(xx + 24, y + 25);
+  const a = -Math.PI / 2 + (el % 1) * Math.PI * 2; ctx.lineTo(xx + 24 + Math.cos(a) * 8, y + 25 + Math.sin(a) * 8); ctx.stroke(); ctx.restore();
+  mono(label, xx + 44, y + 36, { size: 26, weight: 700, color: done ? C.onLock : C.glass, spacing: "0px" });
+  return done;
+}
+function cursorDot(x, y, k) {
+  if (k <= 0) return;
+  ctx.save(); ctx.globalAlpha = k;
+  ctx.strokeStyle = C.lock; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, 14 + (1 - k) * 10, 0, 7); ctx.stroke();
+  ctx.fillStyle = C.lock; ctx.beginPath(); ctx.arc(x, y, 4, 0, 7); ctx.fill();
+  ctx.restore();
+}
+function sideLabel(s, x, y, color, a = 1) {
+  ctx.save(); ctx.globalAlpha *= a; ctx.fillStyle = color; ctx.fillRect(x, y - 11, 8, 8); ctx.restore();
+  mono(s.toUpperCase(), x + 16, y - 2, { size: 12, weight: 600, color: C.glass, alpha: a, spacing: "1.5px" });
+}
+
+/* ------------------------------------------------------------ layout */
+const LX = 56, RX = 656, WW = 568, WY = 190; // two windows side by side
+const SPLIT = { zoom: 1.2, fx: 1, fy: 0 }; // hide the sidebars, show the photos bigger
+const PD_BG = { bg: "#151419", box: "#2a2932" }, PF_BG = { bg: "#101114", box: "#1f2126" };
+
+/* ------------------------------------------------------------ scenes */
+function sIntro(t, d) {
+  // the real library, blurred, slides in behind the title
+  const k = outCubic(seg(t, 0.2, 2.0));
+  ctx.save(); ctx.globalAlpha = 0.55 * k;
+  win(560 + (1 - k) * 80, 150, 700, "pf-2008", { zoom: lerp(1.12, 1.0, seg(t, 0, d)), fx: 0.6, fy: 0.4 });
+  ctx.restore();
+  const g = ctx.createLinearGradient(420, 0, 900, 0);
+  g.addColorStop(0, "rgba(5,5,5,1)"); g.addColorStop(1, "rgba(5,5,5,0)");
+  ctx.fillStyle = g; ctx.fillRect(420, 0, 480, H);
+  rect(0, 0, 420, H, C.ink);
+  mono(S.kicker.toUpperCase(), 74, 214, { size: 12, color: C.lock, weight: 600, alpha: seg(t, 0.3, 0.8), spacing: "2px" });
+  const n = Math.round(M.photos * outExpo(seg(t, 0.4, 2.6)));
+  const a1 = outExpo(seg(t, 0.4, 1.2));
+  display(S.t1a.replace(/[\d\s.,]+(?=\s?photos)/, big(n) + " "), 72, 300 + (1 - a1) * 20, 64, { alpha: a1, max: 700 });
+  display(S.t1b, 72, 370, 46, { alpha: outExpo(seg(t, 2.8, 3.5)), max: 640 });
+  display(S.t1c, 72, 422, 46, { alpha: outExpo(seg(t, 3.0, 3.7)), color: C.lock, max: 640 });
+  S.stats.forEach((s, i) => {
+    const ka = outCubic(seg(t, 1.2 + i * 0.3, 1.8 + i * 0.3));
+    tag(s, 74 + [0, 130, 320][i] * (lang === "fr" ? 1 : 1.05), 470 + (1 - ka) * 6, { alpha: ka, bg: "rgba(244,244,242,0.1)", color: C.glass });
+  });
+  const kw = seg(t, 0.2, 0.7);
+  ctx.save(); ctx.globalAlpha = kw;
+  strokeRect(72, 44, 22, 22, C.glass, 1.5);
+  ctx.fillStyle = C.lock; ctx.beginPath(); ctx.arc(83, 55, 3.2, 0, 7); ctx.fill();
+  ctx.restore();
+  text("PROTON·FACES", 104, 62, { weight: 800, size: 17, stretch: "expanded", alpha: kw, spacing: "0.5px" });
+}
+
+function sPrivacy(t, d) {
+  heading(S.blurTitle, S.blurNote, t);
+  // the blur sweeps across: left of the line is the screenshot as captured
+  win(72, 176, 720, "pf-home", { zoom: lerp(1.0, 1.06, seg(t, 0, d)), fx: 0.2, fy: 0.2 });
+  S.blurList.forEach((s, i) => {
+    const k = outExpo(seg(t, 0.9 + i * 0.5, 1.5 + i * 0.5));
+    const y = 250 + i * 86;
+    rect(840, y, 368, 64, "rgba(244,244,242,0.04)", k);
+    strokeRect(840, y, 368, 64, C.line, 1, k);
+    ctx.save(); ctx.globalAlpha = k; icon(i === 2 ? "lock" : "eye", 858, y + 20, 24, C.lock); ctx.restore();
+    text(s, 898, y + 40, { size: 22, weight: 700, alpha: k, stretch: "semi-expanded" });
+  });
+  const k = outExpo(seg(t, 2.6, 3.2));
+  mono("80 290 · 144 840 · 11 164".replace(/ (?=\d{3})/g, lang === "fr" ? " " : ","), 842, 540, { size: 13, color: C.dim, alpha: k });
+}
+
+function sOpen(t, d) {
+  heading(S.hOpen, S.sOpen, t);
+  const go = 1.2; // the page load starts
+  const pdReady = t - go >= M.pdOpen, pfReady = t - go >= M.pfOpen;
+  sideLabel(S.pd, LX, WY - 14, C.proton); sideLabel(S.pf, RX, WY - 14, C.lock);
+  win(LX, WY, WW, "pd-home", { ...SPLIT,
+    over: (map, sc) => { if (!pdReady) placeholders(map, sc, [262, 245, 1110, 480], 6, 247, 5, PD_BG, t); },
+  });
+  win(RX, WY, WW, "pf-home", { ...SPLIT,
+    over: (map, sc) => { if (!pfReady) placeholders(map, sc, [248, 108, 1156, 585], 5, 168, 8, PF_BG, t); },
+  });
+  if (t < go) { mono("⟳ F5", LX + WW / 2, WY + 150, { size: 20, align: "center", color: C.glass, alpha: seg(t, 0.4, 0.8) }); mono("⟳ F5", RX + WW / 2, WY + 150, { size: 20, align: "center", color: C.glass, alpha: seg(t, 0.4, 0.8) }); }
+  if (t >= go - 0.05) flash(t, go - 0.05, 0.3);
+  const sy = WY + 336;
+  stopwatch(t, go, M.pdOpen, LX, sy, C.proton);
+  stopwatch(t, go, M.pfOpen, RX, sy, C.lock);
+  // race bars, same scale
+  const bw = 400, scale = bw / 4;
+  [[LX, M.pdOpen, C.proton], [RX, M.pfOpen, C.lock]].forEach(([x, v, c]) => {
+    rect(x + 170, sy + 22, bw, 6, "rgba(244,244,242,0.08)");
+    rect(x + 170, sy + 22, clamp(t - go, 0, v) * scale, 6, c);
+  });
+  if (pfReady && t > go + M.pdOpen + 0.4) {
+    const k = outExpo(seg(t, go + M.pdOpen + 0.4, go + M.pdOpen + 1.0));
+    tag(`× ${num(M.pdOpen / M.pfOpen, 1)}`, RX + WW, sy + 66, { align: "right", alpha: k, size: 14 });
+  }
+}
+
+function sJump(t, d) {
+  heading(S.hJump, S.sJump, t);
+  sideLabel(S.pd, LX, WY - 14, C.proton); sideLabel(S.pf, RX, WY - 14, C.lock);
+  const click = 1.6, pdMid = (M.pdJump[0] + M.pdJump[1]) / 2;
+  const pdDone = t - click >= pdMid, pfDone = t - click >= M.pfJump;
+  // Proton Drive: grey boxes while every thumbnail is downloaded and decrypted
+  const w1 = win(LX, WY, WW, t < click ? "pd-home" : (pdDone ? "pd-2023" : "pd-wait"), SPLIT);
+  if (t >= click && !pdDone) {
+    const p = (t * 1.4) % 1;
+    mono(S.waiting.toUpperCase(), LX + WW / 2 + 40, WY + 220, { size: 13, align: "center", color: C.dim, alpha: 0.6 + 0.4 * Math.sin(t * 6) });
+    rect(LX + WW / 2 - 40, WY + 232, 160, 2, "rgba(244,244,242,0.1)"); rect(LX + WW / 2 - 40 + p * 120, WY + 232, 40, 2, C.proton);
+  }
+  if (t < click) cursorDot(...w1.map(1405, 560), seg(t, click - 0.6, click - 0.1));
+  // Proton Faces: one click on the year rail
+  const w2 = win(RX, WY, WW, t < click ? "pf-picker" : (pfDone ? "pf-2008" : "pf-picker"), { ...SPLIT,
+    over: (map, sc) => { if (t >= click && !pfDone) placeholders(map, sc, [248, 108, 1156, 585], 5, 168, 8, PF_BG, t); },
+  });
+  cursorDot(...w2.map(1444, 617), t < click ? seg(t, click - 0.7, click - 0.1) : 1 - seg(t, click, click + 0.6));
+  if (t >= click && t < click + 1.5) {
+    const k = outExpo(seg(t, click, click + 0.3)) * (1 - seg(t, click + 1.1, click + 1.5));
+    const [tx, ty] = w2.map(1420, 590);
+    tag("2008", tx, ty, { align: "right", alpha: k, size: 13 });
+  }
+  const sy = WY + 336;
+  stopwatch(t, click, pdMid, LX, sy, C.proton, { label: `${num(M.pdJump[0])}–${num(M.pdJump[1])} s` });
+  stopwatch(t, click, M.pfJump, RX, sy, C.lock);
+  if (pdDone) {
+    const k = outExpo(seg(t, click + pdMid + 0.2, click + pdMid + 0.8));
+    tag(`× ${Math.round(pdMid / M.pfJump)}`, RX + WW, sy + 66, { align: "right", alpha: k, size: 14 });
+  }
+}
+
+function sSearch(t, d) {
+  heading(S.hSearch, S.sSearch, t);
+  sideLabel(S.pd, LX, WY - 14, C.proton); sideLabel(S.pf, RX, WY - 14, C.lock);
+  const q = "plage", enter = 2.4;
+  const q1 = typed(q, seg(t, 0.9, 2.0));
+  win(LX, WY, WW, t < enter ? "pd-home" : "pd-search", { ...SPLIT, fx: 0.25,
+    over: (map, sc) => {
+      const [x, y] = map(296, 50), [x2, y2] = map(750, 82);
+      rect(x, y, x2 - x, y2 - y, "#29273a");
+      if (q1) text(t < enter ? q1 : q, x + 4, y + (y2 - y) * 0.72, { size: (y2 - y) * 0.6, color: C.glass });
+    },
+  });
+  const w2 = win(RX, WY, WW, t < enter ? "pf-home" : "pf-search", { ...SPLIT, fx: 0.7,
+    over: (map, sc) => {
+      if (t < enter) {
+        const [x, y] = map(575, 18), [x2, y2] = map(900, 43);
+        rect(x, y, x2 - x, y2 - y, "#17181d");
+        if (q1) text(q1, x + 4, y + (y2 - y) * 0.75, { size: (y2 - y) * 0.6, color: C.glass });
+      } else if (t - enter < M.pfSearch + 0.05) placeholders(map, sc, [248, 136, 1208, 560], 5, 176, 8, PF_BG, t);
+    },
+  });
+  cursorDot(...w2.map(960, 30), t < enter ? seg(t, enter - 0.5, enter - 0.1) : 1 - seg(t, enter, enter + 0.5));
+  if (t >= enter) flash(t, enter, 0.25);
+  const sy = WY + 336;
+  // Proton Drive: no timer, there is nothing to time
+  const kp = outExpo(seg(t, enter + 0.3, enter + 0.9));
+  rect(LX, sy, WW, 50, "rgba(10,10,10,0.88)", kp); strokeRect(LX, sy, WW, 50, C.proton, 1.5, kp);
+  ctx.save(); ctx.globalAlpha = kp; icon("cross", LX + 14, sy + 13, 24, C.proton, 2); ctx.restore();
+  text(S.pdSearchNote, LX + 50, sy + 32, { size: 17, weight: 600, alpha: kp, color: C.glass });
+  if (t >= enter) stopwatch(t, enter, M.pfSearch, RX, sy, C.lock);
+  const kf = outExpo(seg(t, enter + 0.6, enter + 1.2));
+  text(S.pfSearchNote, RX + 208, sy + 32, { size: 17, weight: 600, alpha: kf });
+}
+
+function sFaces(t, d) {
+  heading(S.hFaces, S.sFaces, t);
+  win(56, 170, 760, "pf-people", { zoom: lerp(1.0, 1.08, seg(t, 0, d)), fx: 0.2, fy: 0.4 });
+  const items = [[M.faces, S.facesL, 0.8], [M.people, S.peopleL, 1.5], [M.person, S.personL, 2.2]];
+  items.forEach(([v, l, at], i) => {
+    const k = outExpo(seg(t, at, at + 0.6)), n = v * outExpo(seg(t, at, at + 1.6));
+    const y = 196 + i * 92;
+    display(big(n), 858, y + 40, 44, { alpha: k, max: 360, color: i === 0 ? C.lock : C.glass });
+    mono(l.toUpperCase(), 860, y + 66, { size: 12, color: C.dim, alpha: k, spacing: "1.5px" });
+    if (i === 2) tag(`${num(M.pfPerson)} s`, 1224, y + 2, { align: "right", alpha: outExpo(seg(t, at + 1.4, at + 1.9)), size: 13 });
+  });
+  const k = outExpo(seg(t, 4.2, 4.9));
+  const y = 476;
+  rect(858, y, 366, 120, "rgba(138,108,255,0.08)", k); strokeRect(858, y, 366, 120, C.proton, 1, k);
+  ctx.save(); ctx.globalAlpha = k; icon("cross", 872, y + 14, 20, C.proton, 2); ctx.restore();
+  mono(S.pdFaces.toUpperCase(), 902, y + 30, { size: 12, weight: 600, alpha: k, spacing: "1.5px" });
+  wrap(S.pdFacesNote, 874, y + 58, 336, 20, { size: 15, color: C.dim, alpha: k });
+}
+
+function sAlbums(t, d) {
+  heading(S.hAlbums, null, t);
+  win(56, 150, 860, "pf-albums", { zoom: lerp(1.0, 1.15, seg(t, 0, d)), fx: 0.5, fy: lerp(0.1, 0.6, seg(t, 0, d)) });
+  S.chips.forEach((c, i) => {
+    const k = outExpo(seg(t, 0.8 + i * 0.35, 1.4 + i * 0.35));
+    const y = 190 + i * 64;
+    rect(950, y, 274, 48, i === 0 ? C.lock : "rgba(244,244,242,0.06)", k);
+    strokeRect(950, y, 274, 48, i === 0 ? C.lock : C.line, 1, k);
+    text(c, 968, y + 31, { size: 18, weight: 700, color: i === 0 ? C.onLock : C.glass, alpha: k });
+  });
+}
+
+function sScore(t, d) {
+  heading(S.hScore, null, t);
+  const x0 = 72, cw = [500, 300, 300], y0 = 170, rh = 72;
+  const hk = outExpo(seg(t, 0.3, 0.8));
+  mono(S.colTask.toUpperCase(), x0, y0 + 26, { size: 12, color: C.dim, alpha: hk, spacing: "1.5px" });
+  sideLabel(S.pd, x0 + cw[0], y0 + 30, C.proton, hk);
+  sideLabel(S.pf, x0 + cw[0] + cw[1] + 36, y0 + 30, C.lock, hk);
+  S.rows.forEach((r, i) => {
+    const k = outExpo(seg(t, 0.6 + i * 0.35, 1.2 + i * 0.35));
+    const y = y0 + 48 + i * rh;
+    rect(x0, y, W - 144, 1, C.line, k);
+    text(r[0], x0, y + 46 + (1 - k) * 8, { size: 24, weight: 700, alpha: k, stretch: "semi-expanded" });
+    text(r[1], x0 + cw[0] + 16, y + 46 + (1 - k) * 8, { size: 24, weight: 500, color: C.dim, alpha: k });
+    const w = measure(r[2], { size: 26, weight: 800 }) + 24;
+    rect(x0 + cw[0] + cw[1] + 36, y + 14, w, 44, C.lock, k);
+    text(r[2], x0 + cw[0] + cw[1] + 48, y + 46, { size: 26, weight: 800, color: C.onLock, alpha: k });
+  });
+}
+
+function sOutro(t, d) {
+  const k = outExpo(seg(t, 0.4, 1.2));
+  ctx.save(); ctx.globalAlpha = k;
+  const s = 84, x = W / 2 - s / 2, y = 168;
+  strokeRect(x, y, s, s, C.glass, 2);
+  ctx.fillStyle = C.lock; ctx.beginPath(); ctx.arc(W / 2, y + s / 2, 11, 0, 7); ctx.fill();
+  ctx.restore();
+  display("Proton·Faces", W / 2, 352 + (1 - k) * 14, 64, { align: "center", alpha: k });
+  mono("github.com/mmornati/proton-faces", W / 2, 398, { size: 17, align: "center", color: C.lock, weight: 600, alpha: seg(t, 1.0, 1.6) });
+  mono(S.end.toUpperCase(), W / 2, 438, { size: 12, align: "center", color: C.dim, alpha: seg(t, 1.4, 2.0), spacing: "1.5px" });
+  text(S.disclaimer, W / 2, 610, { size: 13, align: "center", color: C.faint, alpha: seg(t, 2.0, 2.6) });
+}
+
+/* ------------------------------------------------------------ edit */
+const FN = { intro: sIntro, privacy: sPrivacy, open: sOpen, jump: sJump, search: sSearch, faces: sFaces, albums: sAlbums, score: sScore, outro: sOutro };
+const FALLBACK = [["intro", 9], ["privacy", 7.5], ["open", 10], ["jump", 13], ["search", 14], ["faces", 11.5], ["albums", 7.5], ["score", 8], ["outro", 8]];
+let SCENES = [], DURATION = 0;
+function buildScenes() {
+  const tm = (window.PERF_TIMINGS || {})[lang];
+  SCENES = tm ? tm.map(s => ({ ...s, f: FN[s.id] })) : FALLBACK.map(([id, d]) => ({ id, d, f: FN[id], say: [0, 0], text: "" }));
+  DURATION = SCENES.reduce((a, s) => a + s.d, 0);
+}
+buildScenes();
+const FADE = 0.35;
+let showSubs = params.get("subs") !== "0";
+
+function subtitles(sc, lt) {
+  if (!showSubs || !sc.text || lt < sc.say[0] - 0.1 || lt > sc.say[1] + 0.3) return;
+  // split the line into sentences and show the one being spoken
+  const parts = sc.text.match(/[^.?!:]+[.?!:]*\s*/g) || [sc.text];
+  const total = parts.reduce((a, p) => a + p.length, 0);
+  const p = clamp((lt - sc.say[0]) / (sc.say[1] - sc.say[0]), 0, 0.999) * total;
+  let acc = 0, cur = parts[0];
+  for (const s of parts) { if (p < acc + s.length) { cur = s; break; } acc += s.length; }
+  const o = { size: 19, weight: 500 };
+  const lines = wrapLines(cur.trim(), 940, o);
+  const lh = 26, h = lines.length * lh + 16, y = H - 58 - h;
+  lines.forEach((l, i) => {
+    const w = measure(l, o) + 20;
+    rect(W / 2 - w / 2, y + i * lh, w, lh + (i === lines.length - 1 ? 8 : 0), "rgba(0,0,0,0.72)");
+    text(l, W / 2, y + i * lh + 20, { ...o, align: "center" });
+  });
+}
+
+function chrome(t) {
+  const m = 22, l = 26;
+  ctx.save(); ctx.strokeStyle = "rgba(244,244,242,0.5)"; ctx.lineWidth = 1.5; ctx.beginPath();
+  ctx.moveTo(m, m + l); ctx.lineTo(m, m); ctx.lineTo(m + l, m);
+  ctx.moveTo(W - m - l, m); ctx.lineTo(W - m, m); ctx.lineTo(W - m, m + l);
+  ctx.moveTo(W - m, H - m - l); ctx.lineTo(W - m, H - m); ctx.lineTo(W - m - l, H - m);
+  ctx.moveTo(m + l, H - m); ctx.lineTo(m, H - m); ctx.lineTo(m, H - m - l);
+  ctx.stroke(); ctx.restore();
+  const p = t / DURATION;
+  rect(44, H - 34, W - 88, 1, "rgba(244,244,242,0.18)");
+  rect(44, H - 34, (W - 88) * p, 1, C.lock);
+  let acc = 0;
+  SCENES.forEach((sc, i) => { if (i) rect(44 + (W - 88) * acc / DURATION, H - 38, 1, 9, "rgba(244,244,242,0.35)"); acc += sc.d; });
+}
+
+function render(t) {
+  t = clamp(t, 0, DURATION);
+  ctx.setTransform(RES, 0, 0, RES, 0, 0);
+  ctx.globalAlpha = 1;
+  rect(0, 0, W, H, C.ink);
+  let start = 0;
+  for (let i = 0; i < SCENES.length; i++) {
+    const sc = SCENES[i], lt = t - start, last = i === SCENES.length - 1;
+    if (lt >= 0 && (lt < sc.d || (last && lt <= sc.d))) {
+      ctx.save(); sc.f(lt, sc.d); ctx.restore();
+      let a = 0;
+      if (i > 0 && lt < FADE) a = 1 - lt / FADE;
+      if (!last && lt > sc.d - FADE) a = (lt - (sc.d - FADE)) / FADE;
+      if (a > 0) rect(0, 0, W, H, C.ink, outCubic(a));
+      subtitles(sc, lt);
+      break;
+    }
+    start += sc.d;
+  }
+  chrome(t);
+}
+
+/* ------------------------------------------------------------ player */
+const $ = id => document.getElementById(id);
+const vo = $("vo");
+let playing = false, t0 = 0, tNow = 0, raf = 0, voiceOn = params.get("voice") !== "0";
+const fmt = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+function applyLang() {
+  S = STR[lang];
+  buildScenes();
+  document.documentElement.lang = lang;
+  document.title = S.title;
+  $("title").textContent = S.title;
+  $("back").textContent = S.back;
+  $("full").textContent = S.full;
+  $("mute").textContent = S.voice; $("mute").setAttribute("aria-pressed", String(voiceOn));
+  $("subs").textContent = S.subs; $("subs").setAttribute("aria-pressed", String(showSubs));
+  $("play").textContent = playing ? S.pause : S.play;
+  $("note").innerHTML = S.note;
+  $("lang").value = lang;
+  const src = `perf/vo-${lang}.mp3`;
+  if (!vo.src.endsWith(src)) { vo.src = src; vo.load(); }
+}
+function show(t) {
+  tNow = t; render(t);
+  $("seek").value = Math.round((t / DURATION) * 1000);
+  $("time").textContent = `${fmt(t)} / ${fmt(DURATION)}`;
+}
+function syncAudio() {
+  if (!voiceOn || !playing) { vo.pause(); return; }
+  if (Math.abs(vo.currentTime - tNow) > 0.25) vo.currentTime = tNow;
+  if (vo.paused) vo.play().catch(() => {});
+}
+function tick(now) {
+  if (!playing) return;
+  let t = (now - t0) / 1000;
+  // follow the voice when it plays, so picture and sound never drift apart
+  if (voiceOn && !vo.paused && !vo.seeking && Math.abs(vo.currentTime - t) < 0.5) { t = lerp(t, vo.currentTime, 0.1); t0 = now - t * 1000; }
+  if (t >= DURATION) { playing = false; show(DURATION); vo.pause(); $("play").textContent = S.play; return; }
+  show(t);
+  raf = requestAnimationFrame(tick);
+}
+function play() {
+  if (tNow >= DURATION) tNow = 0;
+  playing = true; t0 = performance.now() - tNow * 1000;
+  $("play").textContent = S.pause;
+  syncAudio();
+  raf = requestAnimationFrame(tick);
+}
+function pause() { playing = false; cancelAnimationFrame(raf); vo.pause(); $("play").textContent = S.play; }
+function toggle() { playing ? pause() : play(); }
+function seekTo(t) { t = clamp(t, 0, DURATION); if (playing) t0 = performance.now() - t * 1000; show(t); vo.currentTime = t; syncAudio(); }
+
+$("play").addEventListener("click", toggle);
+canvas.addEventListener("click", toggle);
+$("seek").addEventListener("input", e => seekTo((e.target.value / 1000) * DURATION));
+$("lang").addEventListener("change", e => {
+  const wasPlaying = playing; pause();
+  const frac = tNow / DURATION;
+  lang = e.target.value; applyLang(); show(frac * DURATION);
+  const u = new URL(location.href); u.searchParams.set("lang", lang); history.replaceState(null, "", u);
+  if (wasPlaying) play();
+});
+$("mute").addEventListener("click", () => { voiceOn = !voiceOn; $("mute").setAttribute("aria-pressed", String(voiceOn)); syncAudio(); });
+$("subs").addEventListener("click", () => { showSubs = !showSubs; $("subs").setAttribute("aria-pressed", String(showSubs)); show(tNow); });
+$("full").addEventListener("click", () => {
+  const el = document.querySelector(".stage");
+  document.fullscreenElement ? document.exitFullscreen() : el.requestFullscreen?.();
+});
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+  if (e.code === "Space") { e.preventDefault(); toggle(); }
+  if (e.code === "ArrowRight") seekTo(tNow + 5);
+  if (e.code === "ArrowLeft") seekTo(tNow - 5);
+});
+
+/* Frame-by-frame capture API. */
+window.renderFrame = t => render(t);
+window.videoReady = Promise.all([
+  "800 20px Archivo", "700 20px Archivo", "500 20px Archivo", "400 20px Archivo", '500 20px "Martian Mono"', '600 20px "Martian Mono"', '700 20px "Martian Mono"',
+].map(f => document.fonts.load(f))).then(() => document.fonts.ready).then(() => imagesReady).then(() => {
+  applyLang(); show(clamp(parseFloat(params.get("t")) || 0, 0, DURATION));
+  window.DURATION = DURATION;
+  return true;
+});
+applyLang(); show(clamp(parseFloat(params.get("t")) || 0, 0, DURATION));
+window.DURATION = DURATION;
+</script>
+</body>
+</html>
