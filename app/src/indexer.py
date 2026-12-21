@@ -124,6 +124,13 @@ _SYNC_CONFIG_KEYS = (
 _sidcar_dirty = False
 _sidcar_last_write = 0.0
 _sidcar_debounce_sec = 60.0
+# A CLIP backfill (new search model) changes only the CLIP matrix, a batch every
+# ~30 s for hours. Rewriting both matrices each minute wrote 551 GB to disk over
+# one 80k-photo backfill, so while it runs only the CLIP file is refreshed, this
+# rarely; the last batches are flushed at the normal pace once it is done.
+_sidcar_backfill_debounce_sec = 900.0
+_sidcar_clip_dirty = False
+_clip_backfill_running = False
 _sidcar_lock = threading.Lock()
 
 
@@ -134,27 +141,39 @@ def _sidcar_mark_dirty() -> None:
         _sidcar_dirty = True
 
 
+def _sidcar_mark_clip_dirty() -> None:
+    """Mark only the CLIP matrix as needing a rewrite (backfill batches)."""
+    global _sidcar_clip_dirty
+    with _sidcar_lock:
+        _sidcar_clip_dirty = True
+
+
 def _sidcar_flush() -> bool:
     """Rewrite sidecar files if dirty and the debounce period has elapsed.
 
     Returns True when a write happened. On failure the dirty flag is set
     again so the next tick retries instead of silently dropping the update.
     """
-    global _sidcar_dirty, _sidcar_last_write
+    global _sidcar_dirty, _sidcar_clip_dirty, _sidcar_last_write
     now = time.time()
     with _sidcar_lock:
-        if not _sidcar_dirty:
+        everything = _sidcar_dirty
+        if not everything and not _sidcar_clip_dirty:
             return False
-        if now - _sidcar_last_write < _sidcar_debounce_sec:
+        slow = not everything and _clip_backfill_running
+        if now - _sidcar_last_write < (_sidcar_backfill_debounce_sec if slow else _sidcar_debounce_sec):
             return False
-        _sidcar_dirty = False
+        _sidcar_dirty = _sidcar_clip_dirty = False
     try:
-        _sidcar_write_face()
+        if everything:
+            _sidcar_write_face()
         _sidcar_write_clip()
     except Exception:
         log.warning("sidecar write failed", exc_info=True)
         with _sidcar_lock:
-            _sidcar_dirty = True
+            if everything:
+                _sidcar_dirty = True
+            _sidcar_clip_dirty = True
         return False
     with _sidcar_lock:
         _sidcar_last_write = time.time()
@@ -1846,18 +1865,20 @@ def _clip_backfill_once(batch: int = _CLIP_BACKFILL_BATCH) -> int:
             _clip_backfill_failed.add(uid)
             log.warning("clip backfill: skipping %s: %s", uid, exc)
     if done:
-        _sidcar_mark_dirty()
+        _sidcar_mark_clip_dirty()
     return done
 
 
 def _clip_backfill_loop() -> None:
     """Give video posters (and any other done photo missing one) a CLIP vector."""
+    global _clip_backfill_running
     while True:
         try:
             n = _clip_backfill_once()
         except Exception as exc:  # pragma: no cover
             log.exception("clip backfill error: %s", exc)
             n = 0
+        _clip_backfill_running = n > 0
         if n:
             log.info("clip backfill: embedded %d photos", n)
             time.sleep(1)

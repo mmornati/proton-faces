@@ -6,6 +6,10 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 
 ## Unreleased
 
+### Fixed
+
+- Re-embedding the library for a new search model no longer rewrites the face and search files on disk every minute: the search file is refreshed every 15 minutes while it runs, and once more at the end. One 80k-photo switch to SigLIP 2 had written about 550 GB.
+
 ## 1.7.0 — 2026-12-20
 
 Highlights: an optional, much more accurate search model (SigLIP 2), place names understood inside search queries, and search results sorted by date.

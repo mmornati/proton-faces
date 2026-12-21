@@ -94,6 +94,8 @@ def _reset_module_state():
         indexer._sidcar_seen_generation = None
         indexer._last_work_ts = 0.0
         indexer._clip_backfill_failed.clear()
+        indexer._clip_backfill_running = False
+        indexer._sidcar_clip_dirty = False
     except ImportError:
         pass
     bridge_client._async_client = None
