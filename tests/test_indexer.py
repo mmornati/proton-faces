@@ -756,6 +756,49 @@ class TestSidecarFlush:
         assert indexer._sidcar_flush() is True
         assert indexer._sidcar_dirty is False
 
+    @pytest.fixture
+    def writes(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(indexer, "_sidcar_write_face", lambda: calls.append("face"))
+        monkeypatch.setattr(indexer, "_sidcar_write_clip", lambda: calls.append("clip"))
+        monkeypatch.setattr(indexer, "_sidcar_dirty", False)
+        monkeypatch.setattr(indexer, "_sidcar_clip_dirty", False)
+        monkeypatch.setattr(indexer, "_clip_backfill_running", False)
+        monkeypatch.setattr(indexer, "_sidcar_last_write", 0.0)
+        return calls
+
+    def test_backfill_rewrites_only_clip_and_rarely(self, monkeypatch, writes):
+        monkeypatch.setattr(indexer, "_clip_backfill_running", True)
+        indexer._sidcar_mark_clip_dirty()
+        monkeypatch.setattr(indexer, "_sidcar_last_write", time.time() - 120)
+        assert indexer._sidcar_flush() is False
+        monkeypatch.setattr(indexer, "_sidcar_last_write", time.time() - 901)
+        assert indexer._sidcar_flush() is True
+        assert writes == ["clip"]
+
+    def test_backfill_end_flushes_the_rest_at_normal_pace(self, monkeypatch, writes):
+        indexer._sidcar_mark_clip_dirty()
+        monkeypatch.setattr(indexer, "_sidcar_last_write", time.time() - 61)
+        assert indexer._sidcar_flush() is True
+        assert writes == ["clip"]
+        assert indexer._sidcar_flush() is False
+
+    def test_new_faces_during_a_backfill_are_not_delayed(self, monkeypatch, writes):
+        monkeypatch.setattr(indexer, "_clip_backfill_running", True)
+        indexer._sidcar_mark_clip_dirty()
+        indexer._sidcar_mark_dirty()
+        monkeypatch.setattr(indexer, "_sidcar_last_write", time.time() - 61)
+        assert indexer._sidcar_flush() is True
+        assert writes == ["face", "clip"]
+        assert indexer._sidcar_clip_dirty is False
+
+    def test_failed_clip_write_is_retried(self, monkeypatch, writes):
+        indexer._sidcar_mark_clip_dirty()
+        monkeypatch.setattr(indexer, "_sidcar_write_clip", lambda: (_ for _ in ()).throw(OSError("disk")))
+        assert indexer._sidcar_flush() is False
+        assert indexer._sidcar_clip_dirty is True
+        assert indexer._sidcar_dirty is False
+
     def test_sidecar_thread_is_started(self, monkeypatch):
         import threading
         started = []
@@ -1172,7 +1215,7 @@ class TestClipBackfill:
         store.insert_clip("v2", np.ones(512, dtype=np.float32).tobytes())
         monkeypatch.setattr(indexer, "embed_pil", lambda img: np.full(512, 0.5, dtype=np.float32))
         marked = []
-        monkeypatch.setattr(indexer, "_sidcar_mark_dirty", lambda: marked.append(1))
+        monkeypatch.setattr(indexer, "_sidcar_mark_clip_dirty", lambda: marked.append(1))
         assert indexer._clip_backfill_once() == 1
         assert store.clip_exists("v1")
         assert marked
