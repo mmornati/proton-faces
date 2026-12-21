@@ -1,14 +1,23 @@
 #!/usr/bin/env python3
 """Build the French and English voice-over of website/video/performance.html.
 
-Every scene line is spoken with Kokoro (kokoro-onnx, Apache 2.0 weights), the
-lines are laid end to end with a short pause, and the scene lengths are written
-to website/video/perf/timings.js so the canvas follows the voice.
+Every scene line is spoken by a local, open TTS model, the lines are laid end
+to end with a short pause, and the scene lengths are written to
+website/video/perf/timings.js so the canvas follows the voice.
+
+Engines: Kokoro (kokoro-onnx, Apache 2.0, fast, fine in English) and
+Chatterbox Multilingual (chatterbox-tts, MIT, slower, more natural in French).
 
     pip install kokoro-onnx soundfile
     curl -LO https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx
     curl -LO https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin
     python scripts/build-perf-video-audio.py --models .
+
+    # French with Chatterbox (pip install chatterbox-tts), English with Kokoro:
+    python scripts/build-perf-video-audio.py --models . --engine fr=chatterbox
+
+Chatterbox sometimes mumbles past the end of a line, so listen to the result;
+--takes DIR uses <lang>-<scene>.wav files from DIR instead of synthesizing.
 
 Needs ffmpeg on PATH for the MP3 encode.
 """
@@ -22,7 +31,6 @@ from pathlib import Path
 
 import numpy as np
 import soundfile as sf
-from kokoro_onnx import Kokoro
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "website" / "video" / "perf"
@@ -61,7 +69,7 @@ SCENES = [
      "in under a tenth of a second."),
     ("faces", 10.0,
      "Et surtout, les visages. Cent quarante-quatre mille visages détectés, regroupés en onze mille personnes. "
-     "Les treize mille photos d'une même personne s'ouvrent en quatre dixièmes de seconde.",
+     "Les treize mille photos d'une même personne s'ouvrent en moins d'une demi-seconde.",
      "And above all, faces. A hundred and forty-four thousand faces found, grouped into eleven thousand people. "
      "All thirteen thousand photos of one person open in four tenths of a second."),
     ("albums", 6.5,
@@ -77,6 +85,52 @@ SCENES = [
 ]
 
 VOICES = {"fr": ("ff_siwis", "fr-fr", 1.0), "en": ("af_heart", "en-us", 1.0)}
+SR = 24000
+
+
+def kokoro_speaker(models: Path):
+    from kokoro_onnx import Kokoro
+    k = Kokoro(str(models / "kokoro-v1.0.onnx"), str(models / "voices-v1.0.bin"))
+
+    def say(line: str, lang: str) -> np.ndarray:
+        voice, code, speed = VOICES[lang]
+        samples, sr = k.create(line, voice=voice, speed=speed, lang=code)
+        assert sr == SR
+        return samples.astype(np.float32)
+    return say
+
+
+def trim(wav: np.ndarray) -> np.ndarray:
+    idx = np.flatnonzero(np.abs(wav) > 0.01)  # drop leading and trailing silence
+    return wav[max(0, idx[0] - 600):idx[-1] + 2400] if len(idx) else wav
+
+
+def load_take(path: Path) -> np.ndarray:
+    wav, sr = sf.read(path, dtype="float32", always_2d=True)
+    wav = wav.mean(axis=1)
+    if sr != SR:
+        n = int(round(len(wav) * SR / sr))
+        wav = np.interp(np.linspace(0, len(wav) - 1, n), np.arange(len(wav)), wav).astype(np.float32)
+    return trim(wav)
+
+
+def chatterbox_speaker():
+    import perth
+    if perth.PerthImplicitWatermarker is None:  # optional native dependency missing
+        perth.PerthImplicitWatermarker = perth.DummyWatermarker
+    import torch
+    from chatterbox.mtl_tts import ChatterboxMultilingualTTS
+    torch.manual_seed(7)
+    m = ChatterboxMultilingualTTS.from_pretrained(device="cpu")
+
+    def say(line: str, lang: str) -> np.ndarray:
+        torch.manual_seed(7)
+        wav = m.generate(line, language_id=lang).squeeze(0).numpy().astype(np.float32)
+        if m.sr != SR:
+            import torchaudio
+            wav = torchaudio.functional.resample(torch.from_numpy(wav), m.sr, SR).numpy()
+        return trim(wav)
+    return say
 LEAD = 0.45   # silence before each line, inside its scene
 TAIL = 0.75   # silence after each line before the next scene
 
@@ -84,23 +138,31 @@ TAIL = 0.75   # silence after each line before the next scene
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--models", type=Path, default=Path("."), help="folder with kokoro-v1.0.onnx and voices-v1.0.bin")
+    ap.add_argument("--takes", type=Path, help="folder of picked takes, <lang>-<scene>.wav, used when present")
+    ap.add_argument("--engine", action="append", default=[], metavar="LANG=ENGINE",
+                    help="kokoro (default) or chatterbox, e.g. --engine fr=chatterbox")
     args = ap.parse_args()
-    k = Kokoro(str(args.models / "kokoro-v1.0.onnx"), str(args.models / "voices-v1.0.bin"))
+    engines = {"fr": "kokoro", "en": "kokoro"} | dict(e.split("=", 1) for e in args.engine)
+    speakers: dict = {}
     OUT.mkdir(parents=True, exist_ok=True)
     timings: dict = {}
     for li, lang in enumerate(("fr", "en")):
-        voice, code, speed = VOICES[lang]
-        sr = 24000
+        name = engines[lang]
+        if name not in speakers:
+            speakers[name] = kokoro_speaker(args.models) if name == "kokoro" else chatterbox_speaker()
+        say = speakers[name]
+        sr = SR
         track: list[np.ndarray] = []
         scenes = []
         for sid, min_d, *lines in SCENES:
             line = lines[li]
-            samples, sr = k.create(line, voice=voice, speed=speed, lang=code)
+            take = args.takes / f"{lang}-{sid}.wav" if args.takes else None
+            samples = load_take(take) if take and take.exists() else say(line, lang)
             spoken = len(samples) / sr
             d = round(max(min_d, LEAD + spoken + TAIL), 2)
             pad_before = np.zeros(int(LEAD * sr), dtype=np.float32)
             pad_after = np.zeros(int(round(d * sr)) - len(pad_before) - len(samples), dtype=np.float32)
-            track += [pad_before, samples.astype(np.float32), pad_after]
+            track += [pad_before, samples, pad_after]
             scenes.append({"id": sid, "d": d, "say": [LEAD, round(LEAD + spoken, 2)], "text": line})
         audio = np.concatenate(track)
         peak = float(np.max(np.abs(audio))) or 1.0
@@ -111,7 +173,7 @@ def main() -> None:
             subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(wav), "-ac", "1", "-b:a", "96k",
                             str(OUT / f"vo-{lang}.mp3")], check=True)
         timings[lang] = scenes
-        print(lang, round(len(audio) / sr, 1), "s")
+        print(lang, name, round(len(audio) / sr, 1), "s")
     (OUT / "timings.js").write_text(
         "/* Generated by scripts/build-perf-video-audio.py: scene lengths follow the voice-over. */\n"
         "window.PERF_TIMINGS = " + json.dumps(timings, ensure_ascii=False, indent=1) + ";\n", encoding="utf-8")
