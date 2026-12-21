@@ -6,6 +6,14 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 
 ## Unreleased
 
+## 1.7.1 — 2026-12-21
+
+Highlights: switching the search model writes far less to disk.
+
+### Upgrade notes
+
+- Pull the new images and restart the indexer, which carries the fix. There is no new setting and no database change. Vectors that are already computed are kept.
+
 ### Fixed
 
 - Re-embedding the library for a new search model no longer rewrites the face and search files on disk every minute: the search file is refreshed every 15 minutes while it runs, and once more at the end. One 80k-photo switch to SigLIP 2 had written about 550 GB.
