@@ -166,7 +166,10 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install pip-audit
-          pip-audit -r app/requirements-core.txt -r app/requirements-ml.txt -r requirements-dev.txt
+          # CVE-2026-137940 (Pillow 13.0.0, no fixed release on 2026-12-22): crash through ImageMath's integer divide
+          # and modulo. Nothing here uses ImageMath. Remove the exception once a fixed Pillow is out.
+          pip-audit --ignore-vuln CVE-2026-137940 \
+            -r app/requirements-core.txt -r app/requirements-ml.txt -r requirements-dev.txt
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
