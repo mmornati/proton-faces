@@ -9,6 +9,7 @@ aggregator's attribute namespace, which is what tests patch.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import io
 import json
 import logging
@@ -79,6 +80,19 @@ def _bearer_is_valid(request: Request) -> bool:
     if row is None or row["disabled"] or row["kind"] != "access":
         return False
     return row["expires_at"] >= time.time()
+
+
+def _is_status_token(request: Request) -> bool:
+    """True when the request carries the static ``STATUS_TOKEN`` (monitoring).
+
+    Only ``/api/status`` calls this. The token is not in ``auth_tokens``, so
+    ``require_user`` answers 401 to it on every other route.
+    """
+    expected = settings.status_token
+    token = _extract_bearer(request)
+    if not expected or not token:
+        return False
+    return hmac.compare_digest(token.encode("utf-8"), expected.encode("utf-8"))
 
 
 # --- Request-parameter clamps ---------------------------------------------

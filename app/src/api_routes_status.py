@@ -54,11 +54,12 @@ def api_status(request: Request) -> dict:
     # Anonymous callers (compose healthcheck, the login screen) get reachability
     # only. Library size, disk usage, thread state and raw sync error strings
     # describe a private archive and its internals, so they need a live token.
+    # STATUS_TOKEN (monitoring) gets the same minus the config block (F-03).
     try:
         authed = api._bearer_is_valid(request)
     except Exception:
         authed = False
-    if not authed:
+    if not authed and not api._is_status_token(request):
         return out
     s = api._cached_stats()
     rt = api._merged_indexer_state()
@@ -87,7 +88,9 @@ def api_status(request: Request) -> dict:
             "thumb_dir_bytes": thumbs_bytes,
             "db_bytes": db_bytes,
         },
-        "config": {
+    })
+    if authed:
+        out["config"] = {
             "sync_interval": api.settings.sync_interval,
             "cluster_interval": api.settings.cluster_interval,
             "gps_interval": api.settings.gps_interval,
@@ -95,6 +98,5 @@ def api_status(request: Request) -> dict:
             "face_sim_threshold": api.settings.face_sim_threshold,
             "min_cluster_size": api.settings.min_cluster_size,
             "photos_dir": api.settings.photos_dir or None,
-        },
-    })
+        }
     return out

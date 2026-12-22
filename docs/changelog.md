@@ -6,6 +6,10 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 
 ## Unreleased
 
+### Added
+
+- `STATUS_TOKEN` (optional, off by default): a read-only token that lets a monitoring tool read library counts, indexer state and disk usage from `/api/status`. No other route accepts it.
+
 ## 1.7.1 — 2026-12-21
 
 Highlights: switching the search model writes far less to disk.

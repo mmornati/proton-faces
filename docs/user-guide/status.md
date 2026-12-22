@@ -68,7 +68,7 @@ The overlay shows which ones are alive. A dead thread is the most useful diagnos
 
 | Endpoint | Purpose |
 |----------|---------|
-| `GET /api/status` | Aggregated status (no auth required) |
+| `GET /api/status` | Aggregated status. Without a token: reachability only. For a monitoring tool, set [`STATUS_TOKEN`](../reference/configuration.md) |
 | `GET /api/health` | Bridge reachability only (no auth) |
 | `GET /api/admin/overview` | Server / disk / last backup (admin only) |
 | `GET /api/admin/checks` | Run the seven health checks on demand (admin only) |
