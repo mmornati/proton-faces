@@ -94,7 +94,7 @@ users fetch full-resolution Proton photos if they know a UID.
 - `/api/photos/{uid}/{thumb,full}` — gated by `signed_or_token`.
 - `/api/people/{id}/cover` — gated by `signed_or_token`.
 - `/api/faces/{id}/crop` — gated by `signed_or_token`.
-- `/api/status` — config block hidden from anonymous callers.
+- `/api/status` — config block hidden from anonymous callers and from the optional monitoring token (`STATUS_TOKEN`).
 - `/api/admin/backup`, `/api/admin/backups`, `/api/admin/backups/{name}`,
   `/api/admin/backups/prune` — return 404 when `DEMO_DISABLE_BACKUPS=1`.
 - `/api/admin/users`, `POST /api/admin/users`, `PATCH/DELETE /api/admin/users/{id}`,

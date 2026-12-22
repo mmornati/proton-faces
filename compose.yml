@@ -301,6 +301,8 @@ services:
       # worker. REQUIRED: compose refuses to start without it (`:?` fails
       # loudly) so a known default can't be used to forge signed URLs.
       - SIGNING_SECRET=${SIGNING_SECRET:?set SIGNING_SECRET in .env}
+      # Optional read-only token for monitoring GET /api/status. Empty = off.
+      - STATUS_TOKEN=${STATUS_TOKEN:-}
       # Real client IP for the login rate limiter. Without these every client
       # is the reverse proxy, and one attacker's failures lock everyone out.
       # TRUSTED_PROXY_IPS: the proxy's network (uvicorn then trusts its

@@ -156,6 +156,15 @@ class Settings:
         # call so monkeypatch.setattr takes effect without a reload).
         self.indexer_token = os.environ.get("INDEXER_TOKEN", "")
 
+        # Read-only token for monitoring: opens the health and count fields of
+        # GET /api/status and nothing else (no route accepts it as a login).
+        # Empty (default) = off. Shorter than 32 characters = ignored.
+        self.status_token = os.environ.get("STATUS_TOKEN", "").strip()
+        if self.status_token and len(self.status_token) < 32:
+            logging.getLogger("config").warning(
+                "STATUS_TOKEN ignored: it must be at least 32 characters (openssl rand -hex 32)")
+            self.status_token = ""
+
         # FP-1: set the `Secure` flag on the HttpOnly refresh-token cookie.
         # Default OFF so local `http://` testing and the demo work out of the
         # box; production deployments behind TLS should set AUTH_COOKIE_SECURE=1

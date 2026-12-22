@@ -695,6 +695,33 @@ class TestPublicEndpoints:
         assert r.status_code == 200
         assert r.json()["config"]["face_sim_threshold"] == 0.45
 
+    def test_status_token_shows_library_but_not_config(self, client, monkeypatch):
+        monkeypatch.setattr(config.settings, "status_token", "s" * 32)
+        body = client.get("/api/status", headers={"Authorization": "Bearer " + "s" * 32}).json()
+        assert "stats" in body and "indexer" in body and "disk" in body
+        assert "config" not in body
+
+    @pytest.mark.parametrize("sent", ["s" * 31, "s" * 33, "\u00e9" * 32])
+    def test_status_wrong_status_token_is_reachability_only(self, client, monkeypatch, sent):
+        monkeypatch.setattr(config.settings, "status_token", "s" * 32)
+        r = client.get("/api/status", headers={"Authorization": f"Bearer {sent}".encode("utf-8")})
+        assert r.status_code == 200
+        assert set(r.json()) == {"now", "bridge"}
+
+    @pytest.mark.parametrize("method,path", [
+        ("GET", "/api/stats"), ("GET", "/api/photos"), ("GET", "/api/people"), ("GET", "/api/auth/me"),
+        ("GET", "/api/admin/overview"), ("POST", "/api/admin/sync/trigger"), ("GET", "/api/photos/p1/thumb"),
+    ])
+    def test_status_token_is_not_a_login(self, client, monkeypatch, method, path):
+        monkeypatch.setattr(config.settings, "status_token", "s" * 32)
+        r = client.request(method, path, headers={"Authorization": "Bearer " + "s" * 32})
+        assert r.status_code == 401
+
+    @pytest.mark.parametrize("value,kept", [("", ""), ("short", ""), (" " + "s" * 32 + " ", "s" * 32)])
+    def test_status_token_from_env(self, monkeypatch, value, kept):
+        monkeypatch.setenv("STATUS_TOKEN", value)
+        assert config.Settings().status_token == kept
+
 
 class TestSecurityHeaders:
     """Issue #47: every response carries CSP, nosniff, frame and referrer headers."""
