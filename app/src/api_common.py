@@ -713,9 +713,13 @@ def _by_date(ranked: list, sort: str) -> list:
     return sorted(ranked, key=lambda r: _row_flag(r[2], "capture_time") or 0, reverse=(sort == "date_desc"))
 
 
+_LEAD = 4.0
+
+
 def _semantic_search(vec: np.ndarray, limit: int, user_id: int, offset: int = 0,
-                     allowed: set | None = None, sort: str = "relevance", model: str = "clip") -> dict:
-    """CLIP text search; `allowed` restricts the ranking to those uids (filters)."""
+                     allowed: set | None = None, sort: str = "relevance", model: str = "clip",
+                     first: set | None = None) -> dict:
+    """CLIP text search; `allowed` restricts the ranking to those uids (filters), `first` leads it."""
     limit = _clamp_search_limit(limit)
     offset = _clamp_offset(offset)
     uids, X = _get_clip_matrix(model)
@@ -728,10 +732,16 @@ def _semantic_search(vec: np.ndarray, limit: int, user_id: int, offset: int = 0,
         mask = np.fromiter((u in allowed for u in uids), dtype=bool, count=len(uids))
         idx = np.flatnonzero(mask)
         scores, uids = scores[idx], [uids[i] for i in idx]
+    if first:
+        # Cosine scores stay within [-1, 1]: the lead only changes the order and is taken back below.
+        scores = scores + _LEAD * np.fromiter((u in first for u in uids), dtype=np.float32, count=len(uids))
     if sort in ("date_desc", "date_asc"):
-        pool = _by_date(_ranked_visible(scores, uids, SEARCH_DATE_SORT_POOL), sort)
-        return _search_results(pool[offset:offset + limit], user_id)
-    return _search_results(_ranked_visible(scores, uids, limit, offset), user_id)
+        ranked = _by_date(_ranked_visible(scores, uids, SEARCH_DATE_SORT_POOL), sort)[offset:offset + limit]
+    else:
+        ranked = _ranked_visible(scores, uids, limit, offset)
+    if first:
+        ranked = [(uid, score - _LEAD if uid in first else score, row) for uid, score, row in ranked]
+    return _search_results(ranked, user_id)
 
 
 _CITY_INDEX_TTL = 300.0

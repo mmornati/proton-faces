@@ -6,6 +6,10 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 
 ## Unreleased
 
+### Added
+
+- `OCR_ENABLED=1` (off by default): search finds the text written in photos, such as signs, tickets and screenshots.
+
 ## 1.8.0 — 2026-12-24
 
 Highlights: search understands people and dates, the People page suggests who unnamed faces are, and new photos are picked up without listing the whole library.

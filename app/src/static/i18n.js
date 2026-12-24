@@ -59,6 +59,7 @@
     "Sort": "Trier", "Best match": "Pertinence", "Newest first": "Plus récentes d'abord",
     "Oldest first": "Plus anciennes d'abord", "Search everywhere": "Chercher partout", "Date": "Date", "Search everyone": "Chercher tout le monde",
     "Search all dates": "Chercher à toutes les dates",
+    "Written on the photo": "Écrit sur la photo", "Search by appearance only": "Chercher seulement par l'apparence",
 
     // Login
     "Sign in to proton-faces": "Connexion à proton-faces", "checking bridge…": "vérification du bridge…",

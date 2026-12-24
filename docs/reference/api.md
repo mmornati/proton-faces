@@ -103,7 +103,7 @@ Authentication is via `Authorization: Bearer <token>`. Get a token from `POST /a
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| GET | `/api/search?q=dog&limit=100&offset=0` | read | CLIP text search (`q` up to 300 characters), paginated with `offset`; archived and hidden photos are left out. A city of the library in `q` becomes a place filter (`detect_place=false` turns it off) and the response then carries `interpreted: {place, query, people?, dates?}`. Named people and dates are read too (`detect_people=false`, `detect_dates=false`); `tz_offset` is the browser's `getTimezoneOffset()`. `sort` is `relevance`, `date_desc` or `date_asc`: the date orders sort the 300 best matches by date |
+| GET | `/api/search?q=dog&limit=100&offset=0` | read | CLIP text search (`q` up to 300 characters), paginated with `offset`; archived and hidden photos are left out. A city of the library in `q` becomes a place filter (`detect_place=false` turns it off) and the response then carries `interpreted: {place, query, people?, dates?}`. Named people and dates are read too (`detect_people=false`, `detect_dates=false`). With `OCR_ENABLED`, photos where every remaining word is written come first and `interpreted.text` is set (`detect_text=false` turns it off). `tz_offset` is the browser's `getTimezoneOffset()`. `sort` is `relevance`, `date_desc` or `date_asc`: the date orders sort the 300 best matches by date |
 | GET | `/api/searches` | read | Your saved searches |
 | POST | `/api/searches` | write | `{name, query: {q, people, place, tag, kind, from, to, fav}}`; the same name replaces it |
 | DELETE | `/api/searches/{id}` | write | Delete one of your saved searches |

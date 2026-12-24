@@ -156,3 +156,11 @@ def test_filler_words_do_not_slow_the_date_parser():
     start = time.perf_counter()
     sq.parse("en " * 4000, INDEX, today=dt.date(2026, 12, 24))
     assert time.perf_counter() - start < 1
+
+
+def test_written_words():
+    assert sq.written_words("Café de l'Été") == ["cafe", "de", "ete"]
+    assert sq.written_words("IGN") == ["ign"]
+    assert sq.written_words("les photos") == []
+    assert sq.written_words("de la") == []
+    assert sq.written_words("") == []

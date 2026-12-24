@@ -3791,6 +3791,28 @@ class TestSearchPlacesAndSort:
         monkeypatch.setattr(api, "embed_text", lambda text, *_a: seen.append(text) or _emb(5))
         return seen
 
+    def test_photos_with_the_words_written_come_first(self, client, monkeypatch, password_hash):
+        self._seed(monkeypatch, password_hash)
+        store.set_photo_words([("w_far", "maison de la presse"), ("elsewhere", "maison")])
+        headers = _bearer(client)
+
+        def search(**params):
+            body = client.get("/api/search", params=params, headers=headers).json()
+            return [p["uid"] for p in body["results"]], body.get("interpreted"), [p["score"] for p in body["results"]]
+
+        assert "text" not in (search(q="maison presse")[1] or {})
+        monkeypatch.setattr(api.settings, "ocr_enabled", True)
+        uids, read, scores = search(q="maison presse")
+        assert uids[0] == "w_far"
+        assert read == {"place": None, "query": "maison presse", "text": "maison presse"}
+        assert all(-1.01 <= s <= 1.01 for s in scores)
+        uids, read, _ = search(q="maison willems")
+        assert uids == ["w_far", "w_old", "w_new"]
+        assert read["place"] == "Willems" and read["text"] == "maison"
+        uids, read, _ = search(q="maison presse", detect_text="false")
+        assert uids[-1] == "w_far" and read is None
+        assert search(q="voiture")[1] is None
+
     def test_overlong_query_is_refused(self, client, password_hash):
         _seed_user(password_hash=password_hash)
         r = client.get("/api/search", params={"q": "en " * 101}, headers=_bearer(client))

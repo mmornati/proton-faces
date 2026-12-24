@@ -98,6 +98,12 @@ CREATE TABLE IF NOT EXISTS photo_kinds (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_photo_kinds_kind ON photo_kinds(kind, photo_uid);
 
+-- Words read in photos when OCR_ENABLED=1, as " word word "; '' = read, nothing found.
+CREATE TABLE IF NOT EXISTS photo_words (
+    photo_uid TEXT PRIMARY KEY REFERENCES photos(uid) ON DELETE CASCADE,
+    words     TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS photo_albums (
     photo_uid TEXT NOT NULL REFERENCES photos(uid) ON DELETE CASCADE,
     album_uid TEXT NOT NULL,
@@ -1177,6 +1183,7 @@ def purge_deleted_photo_media(uids: list[str]) -> set[int]:
             conn.execute(f"DELETE FROM faces WHERE photo_uid IN ({placeholders})", chunk)
             for table in CLIP_TABLES.values():
                 conn.execute(f"DELETE FROM {table} WHERE photo_uid IN ({placeholders})", chunk)
+            conn.execute(f"DELETE FROM photo_words WHERE photo_uid IN ({placeholders})", chunk)
             _mark_dirty_for_photos(conn, list(chunk))
             conn.execute(f"UPDATE photos SET thumb_path=NULL WHERE uid IN ({placeholders})", chunk)
         for pid in touched:
@@ -2912,6 +2919,42 @@ def set_photo_kinds(kinds: dict[str, list[str]]) -> int:
             conn.executemany("INSERT OR IGNORE INTO photo_kinds (photo_uid, kind) "
                              "SELECT uid, ? FROM photos WHERE uid = ?", [(k, uid) for uid, ks in chunk for k in ks])
     return len(changed)
+
+
+def photos_missing_words(limit: int = 64, exclude: set[str] | None = None) -> list[sqlite3.Row]:
+    """Done images (not videos) whose thumbnail has not been read for text yet, newest first."""
+    exclude = exclude or set()
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT uid, thumb_path FROM photos p WHERE status='done' "
+            "AND thumb_path IS NOT NULL AND thumb_path != '' "
+            "AND COALESCE(media_type, '') NOT LIKE 'video/%' "
+            "AND NOT EXISTS (SELECT 1 FROM photo_words w WHERE w.photo_uid = p.uid) "
+            "ORDER BY capture_time DESC LIMIT ?",
+            (limit + len(exclude),),
+        ).fetchall()
+    return [r for r in rows if r["uid"] not in exclude][:limit]
+
+
+def set_photo_words(found: list[tuple[str, str]]) -> None:
+    """Store the words read in each (uid, words) photo; empty words mean there is nothing to read."""
+    with get_conn() as conn:
+        conn.executemany(
+            "INSERT OR REPLACE INTO photo_words (photo_uid, words) SELECT uid, ? FROM photos WHERE uid = ?",
+            [(f" {words} " if words else "", uid) for uid, words in found])
+
+
+def photos_with_words(words: list[str]) -> set[str]:
+    """Uids of the visible photos where every one of these words is written."""
+    if not words:
+        return set()
+    clause, params = _filter_clause()
+    written = " AND ".join(["w.words LIKE ? ESCAPE '\\'"] * len(words))
+    with get_conn() as conn:
+        return {r[0] for r in conn.execute(
+            f"SELECT p.uid FROM photo_words w JOIN photos p ON p.uid = w.photo_uid "
+            f"WHERE w.words != '' AND {written} AND {clause}",
+            [*(f"% {_like_escape(w)} %" for w in words), *params])}
 
 
 def kind_counts() -> list[tuple[str, int]]:

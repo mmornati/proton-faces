@@ -2084,3 +2084,41 @@ def test_photo_kinds_writes_only_changes(tmp_db):
     for uid in "ab":
         store.set_photo_done(uid, f"thumbs/{uid}.webp", None, None)
     assert store.kind_counts() == [("Raw", 2)]
+
+
+def _words_photo(uid, media_type="image/jpeg"):
+    store.upsert_photos([{"uid": uid, "name": uid, "media_type": media_type, "capture_time": 1,
+                          "sha1": f"w-{uid}", "albums": [], "size": 1, "duration_sec": None}])
+    store.set_photo_done(uid, f"{uid}.webp", None, None)
+
+
+def test_photo_words_match_whole_words_on_visible_photos(tmp_db):
+    for uid in ("a", "b", "c", "gone"):
+        _words_photo(uid)
+    store.set_photo_words([("a", "facture edf 2024"), ("b", "factures"), ("c", ""), ("gone", "facture"),
+                           ("unknown", "facture")])
+    with store.get_conn() as conn:
+        conn.execute("UPDATE photos SET archived = 1 WHERE uid = 'gone'")
+    assert store.photos_with_words(["facture"]) == {"a"}
+    assert store.photos_with_words(["2024", "facture"]) == {"a"}
+    assert store.photos_with_words(["facture", "gdf"]) == set()
+    assert store.photos_with_words(["%"]) == set()
+    assert store.photos_with_words([]) == set()
+
+
+def test_photos_missing_words_skips_videos_and_read_photos(tmp_db):
+    _words_photo("a")
+    _words_photo("b")
+    _words_photo("v", "video/mp4")
+    assert {r["uid"] for r in store.photos_missing_words()} == {"a", "b"}
+    store.set_photo_words([("a", "")])
+    assert [r["uid"] for r in store.photos_missing_words()] == ["b"]
+    assert store.photos_missing_words(exclude={"b"}) == []
+
+
+def test_photo_words_go_with_a_deleted_photo(tmp_db):
+    _words_photo("a")
+    store.set_photo_words([("a", "facture")])
+    store.purge_deleted_photo_media(["a"])
+    with store.get_conn() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM photo_words").fetchone()[0] == 0

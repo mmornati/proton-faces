@@ -50,6 +50,16 @@ Named people and dates are read the same way, in French and English, each shown 
 - A month or a season is a date only with a year or "dernier" / "last". "Jardin en été" still goes to the search model, which knows what summer looks like. Winter 2021 runs from December 2021 to February 2022.
 - "Il y a 3 ans" means that whole calendar year, "last week" the previous Monday to Sunday.
 
+### Text in photos
+
+With `OCR_ENABLED=1` (on both the indexer and the app; off by default), the indexer reads the text written in photos: shop signs, tickets, posters, screenshots. When every word of a search is written on a photo, that photo comes first, and a **Written on the photo** chip says so. Click its × to rank by appearance only.
+
+- Words match whole, ignoring case and accents: "facture" does not find "factures".
+- Reading covers about 50 languages in Latin script, plus Chinese and Japanese. The last two are written without spaces, so only a whole line of text matches.
+- Thumbnails are 512 px, so small print is lost. On public photos with annotated text, words taller than 1.5 % of the image were found 56 % of the time, smaller ones rarely. Printed receipts filling the frame were read almost perfectly.
+- Searching 670 photos for one word written on one of them, SigLIP 2 alone had the photo in its top 5 for 46 % of the words; with text reading, 66 %.
+- It takes about 0.2 s per ordinary photo and 0.3 to 0.7 s per photo with text on one Apple Silicon thread; expect more on a small server. Videos are not read.
+
 ### Type filter
 
 **Filters → Type** lists the categories Proton computes on upload: selfies, screenshots, portraits, panoramas, bursts, Live Photos, RAW… They arrive with the regular full scan, with nothing to download again. The list only shows categories your library contains.

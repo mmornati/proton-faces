@@ -1431,6 +1431,7 @@ function _renderSearchOpts(interpreted) {
     ["people", "People", (read.people || []).join(", "), "Search everyone"],
     ["place", "Place", read.place, "Search everywhere"],
     ["dates", "Date", read.dates, "Search all dates"],
+    ["text", "Written on the photo", read.text, "Search by appearance only"],
   ].filter(([, , value]) => value);
   hint.hidden = !chips.length;
   hint.innerHTML = chips.map(([kind, label, value, action]) =>
