@@ -99,8 +99,17 @@ _JOINERS = _PREPOSITIONS | {"avec", "et", "and", "with", "le", "la", "les", "l",
 _LOCATIVES = frozenset({"a", "in", "at", "near", "pres", "vers"})
 
 
-def build_people_index(people: list[tuple[int, str]]) -> dict[tuple[str, ...], tuple[str, list[int]]]:
-    """Map names to (display name, person ids): full names, plus first names borne by one person only."""
+def usable_alias(alias: str) -> bool:
+    """Whether search can read this alias without hijacking ordinary queries ("les", "2019", "été")."""
+    words = normalize(alias).split()
+    fillers = _JOINERS | _MONTHS.keys() | _SEASONS.keys() | _CHRISTMAS
+    return (0 < len(words) <= _MAX_WORDS and len("".join(words)) >= _MIN_NAME
+            and not all(w in fillers or w.isdigit() for w in words))
+
+
+def build_people_index(people: list[tuple[int, str]], aliases: dict[int, list[str]] | None = None,
+                       ) -> dict[tuple[str, ...], tuple[str, list[int]]]:
+    """Map names to (display name, person ids): full names, aliases, and first names borne by one person only."""
     index: dict[tuple[str, ...], tuple[str, list[int]]] = {}
     firsts: dict[str, set[tuple[str, ...]]] = {}
     for pid, name in people:
@@ -109,6 +118,17 @@ def build_people_index(people: list[tuple[int, str]]) -> dict[tuple[str, ...], t
             continue
         index.setdefault(words, (name.strip(), []))[1].append(pid)
         firsts.setdefault(words[0], set()).add(words)
+    for pid, name in people:
+        for alias in (aliases or {}).get(pid, []):
+            words = tuple(normalize(alias).split())
+            if not usable_alias(alias):
+                continue
+            if words in index:
+                shown, ids = index[words]
+                if pid not in ids:
+                    index[words] = (shown if normalize(shown).split() == list(words) else alias, [*ids, pid])
+            else:
+                index[words] = (name.strip(), [pid])
     for first, full in firsts.items():
         if len(full) == 1:
             index.setdefault((first,), index[next(iter(full))])

@@ -6,6 +6,14 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 
 ## Unreleased
 
+### Added
+
+- Other names for people ("Mamie", a nickname): understood by search, face tagging and the People search box.
+
+### Fixed
+
+- The app creates the tables a new version adds, instead of failing on some pages until the upgraded indexer has started.
+
 ## 1.8.0 — 2026-12-24
 
 Highlights: search understands people and dates, the People page suggests who unnamed faces are, and new photos are picked up without listing the whole library.

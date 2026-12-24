@@ -121,6 +121,7 @@ EXPECTED_ROUTES = {
     ("POST", "/api/faces/{face_id}/unassign"),
     ("POST", "/api/people/{person_id}/cover"),
     ("POST", "/api/people/{person_id}/name"),
+    ("PUT", "/api/people/{person_id}/aliases"),
     ("POST", "/api/people/{source_id}/merge"),
     ("POST", "/api/people/{target_id}/merge_all"),
     ("POST", "/api/people/{target_id}/merge_all_similar"),
@@ -205,7 +206,7 @@ def test_service_worker_never_caches_failed_shell():
     _, sw = _spa_sources()
     # Only a real 200 for the app's own entry point may become the shell.
     assert 'if (resp.ok && resp.type === "basic" && url.pathname === "/")' in sw
-    assert 'const VERSION = "pf-shell-v12"' in sw
+    assert 'const VERSION = "pf-shell-v13"' in sw
 
 
 def test_service_worker_thumb_cache_is_bounded_and_signed_only():

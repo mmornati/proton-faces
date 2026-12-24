@@ -2945,6 +2945,10 @@ class TestTTLCacheSingleFlight:
     """TTL caches use double-checked locking: when N threads hit an expired
     cache at once, exactly one of them runs the expensive compute."""
 
+    @pytest.fixture(autouse=True)
+    def _db(self, app_settings):
+        store.init_db()
+
     def _run_concurrent(self, fn, n: int = 20) -> None:
         barrier = threading.Barrier(n)
         errors: list[BaseException] = []
@@ -3115,6 +3119,10 @@ class TestPeopleCacheLru:
 
     _person = {"id": 1, "name": "Alice", "cover_uid": "p1", "cover_face_id": None,
                "face_count": 1, "photo_count": 1, "cover_url": None}
+
+    @pytest.fixture(autouse=True)
+    def _db(self, app_settings):
+        store.init_db()
 
     def test_warm_prefix_reuses_cache(self, monkeypatch):
         calls = 0
@@ -3879,3 +3887,69 @@ class TestSearchPlacesAndSort:
         self._seed(monkeypatch, password_hash)
         r = client.get("/api/search", params={"q": "chien", "sort": "random"}, headers=_bearer(client))
         assert r.status_code == 400
+
+
+class TestPersonAliases:
+    def _put(self, client, pid, aliases):
+        return client.put(f"/api/people/{pid}/aliases", json={"aliases": aliases}, headers=_bearer(client))
+
+    def _person(self, name, uid):
+        _seed_done_photo(uid)
+        pid = store.create_person(name, uid, None)
+        fid = store.insert_face(photo_uid=uid, person_id=pid, confidence=0.9, bbox=[0, 0, 1, 1],
+                                embedding=_emb(len(uid)).tobytes())
+        return pid, fid
+
+    def test_set_search_and_list(self, client, password_hash):
+        _seed_user(password_hash=password_hash)
+        pid, _ = self._person("Jeanne Rossi", "p1")
+        r = self._put(client, pid, [" Mamie ", "mamie", "", "Tante  Jo"])
+        assert r.status_code == 200 and sorted(a.lower() for a in r.json()["aliases"]) == ["mamie", "tante jo"]
+        body = client.get("/api/search", params={"q": "mamie"}, headers=_bearer(client)).json()
+        assert body["interpreted"]["people"] == ["Jeanne Rossi"] and [p["uid"] for p in body["results"]] == ["p1"]
+        people = client.get("/api/people", params={"q": "mami"}, headers=_bearer(client)).json()["people"]
+        assert [p["id"] for p in people] == [pid]
+        assert self._put(client, pid, []).json()["aliases"] == []
+        assert store.people_aliases() == {}
+
+    def test_refusals(self, client, password_hash):
+        _seed_user(password_hash=password_hash)
+        pid, _ = self._person("Jeanne Rossi", "p1")
+        unnamed, _ = self._person(None, "p22")
+        assert self._put(client, pid, ["les"]).status_code == 400
+        assert self._put(client, pid, "Mamie").status_code == 400
+        assert self._put(client, pid, [f"nick{i}" for i in range(21)]).status_code == 400
+        assert self._put(client, unnamed, ["Mamie"]).status_code == 400
+        assert self._put(client, 9999, ["Mamie"]).status_code == 404
+        assert client.put(f"/api/people/{pid}/aliases", json={"aliases": []}).status_code == 401
+
+    def test_viewer_cannot_write(self, client, password_hash):
+        _seed_user(password_hash=password_hash, role="read")
+        pid, _ = self._person("Jeanne Rossi", "p1")
+        assert self._put(client, pid, ["Mamie"]).status_code == 403
+
+    def test_typing_an_alias_on_a_face_tags_that_person(self, client, password_hash):
+        _seed_user(password_hash=password_hash)
+        pid, _ = self._person("Jeanne Rossi", "p1")
+        self._put(client, pid, ["Mamie"])
+        _seed_done_photo("p22")
+        fid = store.insert_face(photo_uid="p22", person_id=None, confidence=0.9, bbox=[0, 0, 1, 1],
+                                embedding=_emb(9).tobytes())
+        r = client.post(f"/api/faces/{fid}/person", json={"name": "mamie"}, headers=_bearer(client))
+        assert r.json()["person_id"] == pid
+
+    @pytest.mark.parametrize("route", ["merge", "merge_all"])
+    def test_merge_carries_aliases_and_undo_returns_them(self, client, password_hash, route):
+        _seed_user(password_hash=password_hash)
+        keep, _ = self._person("Jeanne Rossi", "p1")
+        gone, _ = self._person("Jeanne R", "p22")
+        self._put(client, keep, ["Mamie"])
+        self._put(client, gone, ["Mamie", "Nana"])
+        if route == "merge":
+            r = client.post(f"/api/people/{gone}/merge", json={"target_id": keep}, headers=_bearer(client))
+        else:
+            r = client.post(f"/api/people/{keep}/merge_all", json={"source_ids": [gone]}, headers=_bearer(client))
+        assert store.people_aliases() == {keep: ["Mamie", "Nana"]}
+        undo = client.post(f"/api/people/merges/{r.json()['undo_id']}/undo", headers=_bearer(client))
+        assert undo.status_code == 200
+        assert store.people_aliases() == {keep: ["Mamie"], gone: ["Mamie", "Nana"]}

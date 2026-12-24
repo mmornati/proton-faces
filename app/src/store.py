@@ -263,6 +263,14 @@ CREATE TABLE IF NOT EXISTS saved_searches (
     UNIQUE (user_id, name)
 );
 
+-- Other names a person answers to ("Mamie"), read by search and face tagging.
+CREATE TABLE IF NOT EXISTS person_aliases (
+    person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+    alias     TEXT    NOT NULL COLLATE NOCASE,
+    PRIMARY KEY (person_id, alias)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_person_aliases_alias ON person_aliases(alias);
+
 -- "No, this is not them" answers in the name-suggestion queue.
 CREATE TABLE IF NOT EXISTS name_rejections (
     person_id  INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
@@ -1776,17 +1784,44 @@ def rename_person(person_id: int, name: str) -> None:
 
 
 def find_person_by_name(name: str, exclude_id: int | None = None) -> sqlite3.Row | None:
-    """Return the first person with an exact (case-insensitive) name match."""
+    """Return the first person with this exact name (case-insensitive), else the only one with this alias."""
+    skip = -1 if exclude_id is None else exclude_id
     with get_conn() as conn:
         # `= ? COLLATE NOCASE` uses idx_people_name; LOWER(name)= could not.
-        if exclude_id is None:
-            return conn.execute(
-                "SELECT * FROM people WHERE name = ? COLLATE NOCASE LIMIT 1", (name,)
-            ).fetchone()
-        return conn.execute(
-            "SELECT * FROM people WHERE name = ? COLLATE NOCASE AND id<>? LIMIT 1",
-            (name, exclude_id),
+        row = conn.execute(
+            "SELECT * FROM people WHERE name = ? COLLATE NOCASE AND id<>? LIMIT 1", (name, skip)
         ).fetchone()
+        if row is not None:
+            return row
+        rows = conn.execute(
+            "SELECT p.* FROM person_aliases a JOIN people p ON p.id = a.person_id WHERE a.alias = ? LIMIT 2",
+            (name,),
+        ).fetchall()
+        return rows[0] if len(rows) == 1 and rows[0]["id"] != skip else None
+
+
+def people_aliases() -> dict[int, list[str]]:
+    """Every person's aliases, by person id."""
+    out: dict[int, list[str]] = {}
+    with get_conn() as conn:
+        for r in conn.execute("SELECT person_id, alias FROM person_aliases ORDER BY person_id, alias"):
+            out.setdefault(r["person_id"], []).append(r["alias"])
+    return out
+
+
+def set_person_aliases(person_id: int, aliases: list[str]) -> None:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM person_aliases WHERE person_id = ?", (person_id,))
+        conn.executemany("INSERT OR IGNORE INTO person_aliases (person_id, alias) VALUES (?, ?)",
+                         [(person_id, a) for a in aliases])
+
+
+def _carry_aliases(conn: sqlite3.Connection, source_ids: list[int], target_id: int) -> None:
+    """Give a merge target its sources' aliases; the sources' rows go with them."""
+    qmarks = ",".join("?" * len(source_ids))
+    conn.execute("INSERT OR IGNORE INTO person_aliases (person_id, alias) "
+                 f"SELECT ?, alias FROM person_aliases WHERE person_id IN ({qmarks})", (target_id, *source_ids))
+    conn.execute(f"DELETE FROM person_aliases WHERE person_id IN ({qmarks})", source_ids)
 
 
 def merge_person(source_id: int, target_id: int) -> None:
@@ -1822,6 +1857,7 @@ def merge_person(source_id: int, target_id: int) -> None:
         conn.execute(
             "UPDATE faces SET person_id=? WHERE person_id=?", (target_id, source_id)
         )
+        _carry_aliases(conn, [source_id], target_id)
         conn.execute("DELETE FROM people WHERE id=?", (source_id,))
     _recount_person(target_id)
     invalidate_embedding_cache()
@@ -1895,6 +1931,7 @@ def merge_people_bulk(source_ids: list[int], target_id: int) -> int:
                 "UPDATE faces SET person_id=? WHERE person_id IN (" + qmarks + ")",
                 (target_id, *chunk),
             )
+            _carry_aliases(conn, chunk, target_id)
             conn.execute("DELETE FROM people WHERE id IN (" + qmarks + ")", chunk)
     _recount_person(target_id)
     invalidate_embedding_cache()
@@ -1947,6 +1984,7 @@ MERGE_LOG_KEEP_SEC = 30 * 86400
 
 def snapshot_merge(target_id: int, source_ids: list[int]) -> dict:
     """Capture what a merge of `source_ids` into `target_id` is about to change."""
+    aliases = people_aliases()
     with get_conn() as conn:
         tgt = conn.execute(
             "SELECT name, cover_uid, cover_face_id FROM people WHERE id=?", (target_id,)
@@ -1966,11 +2004,11 @@ def snapshot_merge(target_id: int, source_ids: list[int]) -> dict:
                 sources.append({
                     "id": r["id"], "name": r["name"], "cover_uid": r["cover_uid"],
                     "cover_face_id": r["cover_face_id"], "created": r["created"],
-                    "face_ids": faces.get(r["id"], []),
+                    "face_ids": faces.get(r["id"], []), "aliases": aliases.get(r["id"], []),
                 })
     return {
         "target_id": target_id,
-        "target_before": dict(tgt) if tgt else None,
+        "target_before": {**dict(tgt), "aliases": aliases.get(target_id, [])} if tgt else None,
         "target_faces": target_faces,
         "sources": sources,
     }
@@ -2061,6 +2099,11 @@ def undo_merge(log_id: int) -> dict:
                     (src["name"], src["cover_uid"], src["cover_face_id"], src.get("created")),
                 )
                 pid = int(cur.lastrowid)
+            kept = {a.lower() for a in (data.get("target_before") or {}).get("aliases", [])}
+            for alias in src.get("aliases", []):
+                conn.execute("INSERT OR IGNORE INTO person_aliases (person_id, alias) VALUES (?, ?)", (pid, alias))
+                if alias.lower() not in kept:
+                    conn.execute("DELETE FROM person_aliases WHERE person_id=? AND alias=?", (target_id, alias))
             ids = src.get("face_ids", [])
             for start in range(0, len(ids), _SQL_CHUNK):
                 chunk = ids[start : start + _SQL_CHUNK]
@@ -2399,7 +2442,7 @@ def _like_escape(s: str) -> str:
 def all_people(q: str | None = None, limit: int | None = None, offset: int = 0) -> list[sqlite3.Row]:
     """People ordered by photo_count DESC.
 
-    With `q`, restricts to people whose name contains the query
+    With `q`, restricts to people whose name or an alias contains the query
     (case-insensitive substring). With `limit`/`offset`, paginates.
     """
     sql = (
@@ -2409,8 +2452,9 @@ def all_people(q: str | None = None, limit: int | None = None, offset: int = 0) 
     )
     params: list = []
     if q:
-        sql += "WHERE p.name COLLATE NOCASE LIKE ? ESCAPE '\\' "
-        params.append(f"%{_like_escape(q)}%")
+        sql += ("WHERE (p.name COLLATE NOCASE LIKE ? ESCAPE '\\' OR p.id IN "
+                "(SELECT person_id FROM person_aliases WHERE alias LIKE ? ESCAPE '\\')) ")
+        params += [f"%{_like_escape(q)}%"] * 2
     sql += "ORDER BY p.photo_count DESC, p.id ASC"
     if limit is not None:
         sql += " LIMIT ? OFFSET ?"

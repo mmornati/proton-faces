@@ -1255,7 +1255,7 @@ async function openFacePopover(face, x, y) {
       .then((data) => {
         if (mine.signal.aborted) return;
         const people = data.people || [];
-        const exact = people.find((p) => (p.name || "").toLowerCase() === trimmed.toLowerCase());
+        const exact = people.find((p) => [p.name || "", ...(p.aliases || [])].some((n) => n.toLowerCase() === trimmed.toLowerCase()));
         acItems = people
           .filter((p) => p.id !== face.person_id)
           .map((p) => ({ pid: p.id, name: p.name || "person " + p.id, meta: `${p.photo_count} photos`, create: false }));
@@ -2042,6 +2042,7 @@ function personCardHtml(p) {
     <div class="person" data-id="${p.id}">
       ${p.cover_url ? `<img loading="lazy" decoding="async" src="${p.cover_url}" alt="">` : '<div style="width:84px;height:84px;border-radius:50%;background:var(--panel2);margin:0 auto 8px"></div>'}
       <div class="name">${esc(p.name || "Unknown person")}</div>
+      <div class="meta aka"${(p.aliases || []).length ? "" : " hidden"}>${esc((p.aliases || []).join(", "))}</div>
       <div class="meta">${p.photo_count} photos · ${p.face_count} faces</div>
       <button type="button" class="pedit" aria-expanded="false" aria-label="Edit ${esc(p.name || "this person")}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></button>
       <input class="rename" placeholder="Name" aria-label="Name" value="${esc(p.name || "")}">
@@ -2049,6 +2050,7 @@ function personCardHtml(p) {
         <button class="small pact cover-btn" data-id="${p.id}" title="Set cover photo" aria-label="Set cover photo"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg></button>
         <button class="small pact merge-btn" data-id="${p.id}" title="Merge into another person" aria-label="Merge into another person"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/></svg></button>
         <button class="small pact person-sim-btn" data-id="${p.id}" title="Find similar people" aria-label="Find similar people"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3z"/></svg></button>
+        ${p.name ? `<button class="small pact aka-btn" title="Other names" aria-label="Other names"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1"/></svg></button>` : ""}
         <button class="small pact person-map-btn" data-id="${p.id}" title="Show on map" aria-label="Show on map"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg></button>
       </div>
     </div>`;
@@ -2158,6 +2160,19 @@ function bindPersonCards(people, scope) {
       e.stopPropagation();
       const img = card.querySelector("img");
       openCoverPicker(pid, { name: card.querySelector(".name")?.textContent, cover_url: img ? img.src : "" });
+    });
+    card.querySelector(".aka-btn")?.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const line = card.querySelector(".aka");
+      const typed = prompt("Other names, separated by commas:", line.textContent);
+      if (typed === null) return;
+      let r;
+      try {
+        r = await api(`/api/people/${pid}/aliases`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ aliases: typed.split(",") }) });
+      } catch (err) { toast(err.message); return; }
+      line.textContent = r.aliases.join(", ");
+      line.hidden = !r.aliases.length;
+      toast(r.aliases.length ? "Other names saved." : "Other names removed.");
     });
     card.querySelector(".person-map-btn").addEventListener("click", (e) => {
       e.stopPropagation();

@@ -192,6 +192,7 @@ from api_routes_people import (  # noqa: F401  (re-exported for tests)
     api_recent_merges,
     api_reject_names,
     api_rename_person,
+    api_set_aliases,
     api_set_person_cover,
     api_split_person,
     api_unassign_face,

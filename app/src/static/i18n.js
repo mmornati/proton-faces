@@ -151,7 +151,8 @@
     "Move faces that are someone else to a new person": "Déplacer les visages d'une autre personne vers une nouvelle personne",
     "Tap the faces that are not this person.": "Touchez les visages qui ne sont pas cette personne.",
     "Name of the new person": "Nom de la nouvelle personne", "Move to new person": "Déplacer vers une nouvelle personne",
-    "Renamed.": "Renommée.", "Name": "Nom", "Names": "Noms", "Name (optional)": "Nom (facultatif)",
+    "Renamed.": "Renommée.", "Name": "Nom", "Other names": "Autres noms", "Other names, separated by commas:": "Autres noms, séparés par des virgules :",
+    "Other names saved.": "Autres noms enregistrés.", "Other names removed.": "Autres noms supprimés.", "Names": "Noms", "Name (optional)": "Nom (facultatif)",
     "Naming a face auto-tags similar unassigned faces.": "Nommer un visage étiquette automatiquement les visages similaires non attribués.",
     "No named person matches": "Aucune personne nommée ne correspond",
     "Search a name or type to create…": "Cherchez un nom ou tapez pour créer…",
@@ -297,6 +298,8 @@
     [/^Bridge cache cleared \((\d+) files\); restarting…$/, (m) => `Cache du bridge vidé (${m[1]} fichiers) ; redémarrage…`],
     [/^Bridge cache cleared \((\d+) files\); (\d+) failed to unlink — check bridge logs$/,
       (m) => `Cache du bridge vidé (${m[1]} fichiers) ; ${m[2]} non supprimés — voir les logs du bridge`],
+    [/^cannot use this alias: ([\s\S]*)$/, (m) => `Nom trop court ou trop courant pour la recherche : ${m[1]}`],
+    [/^at most (\d+) aliases per person$/, (m) => `${m[1]} autres noms au maximum par personne`],
     // confirm() dialogs
     [/^Delete backup ([\s\S]+)\?$/, (m) => `Supprimer la sauvegarde ${m[1]} ?`],
     [/^Delete user ([\s\S]+)\?$/, (m) => `Supprimer l'utilisateur ${m[1]} ?`],
