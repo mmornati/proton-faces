@@ -90,6 +90,14 @@ CREATE TABLE IF NOT EXISTS photo_tags (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_photo_tags_tag ON photo_tags(tag, photo_uid);
 
+-- Categories Proton computes on upload (selfies, screenshots, panoramas...).
+CREATE TABLE IF NOT EXISTS photo_kinds (
+    photo_uid TEXT NOT NULL REFERENCES photos(uid) ON DELETE CASCADE,
+    kind      TEXT NOT NULL,
+    PRIMARY KEY (photo_uid, kind)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_photo_kinds_kind ON photo_kinds(kind, photo_uid);
+
 CREATE TABLE IF NOT EXISTS photo_albums (
     photo_uid TEXT NOT NULL REFERENCES photos(uid) ON DELETE CASCADE,
     album_uid TEXT NOT NULL,
@@ -171,6 +179,12 @@ CREATE TABLE IF NOT EXISTS albums_sync_state (
     value TEXT
 );
 
+-- Where the event-based sync got to (Proton's event cursor).
+CREATE TABLE IF NOT EXISTS sync_state (
+    key   TEXT PRIMARY KEY,
+    value TEXT
+);
+
 -- --- multi-user auth + per-user favorites ----------------------------------
 -- Added in PR-9: local family accounts (no public Proton OAuth exists).
 -- Each user has a bcrypt password hash and a role. Active bearer tokens are
@@ -239,6 +253,23 @@ CREATE TABLE IF NOT EXISTS merge_log (
     data        TEXT NOT NULL      -- JSON: target_before, sources[], propagated[]
 );
 CREATE INDEX IF NOT EXISTS idx_merge_log_created ON merge_log(created_at);
+
+CREATE TABLE IF NOT EXISTS saved_searches (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name       TEXT    NOT NULL,
+    query      TEXT    NOT NULL,     -- JSON: {q, people, place, tag, kind, from, to, fav}
+    created_at INTEGER NOT NULL,
+    UNIQUE (user_id, name)
+);
+
+-- "No, this is not them" answers in the name-suggestion queue.
+CREATE TABLE IF NOT EXISTS name_rejections (
+    person_id  INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+    cluster_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+    PRIMARY KEY (person_id, cluster_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_name_rejections_cluster ON name_rejections(cluster_id);
 
 -- Login rate-limiter state shared by every app worker and kept across
 -- restarts (auth.check_login_rate_limit). kind 'pair' keys on ip + username,
@@ -666,7 +697,7 @@ def _upsert_photos_chunk(rows: list[dict]) -> int:
                        capture_time=excluded.capture_time,
                        sha1=excluded.sha1,
                        albums=excluded.albums,
-                       size_bytes=excluded.size_bytes,
+                       size_bytes=COALESCE(excluded.size_bytes, photos.size_bytes),
                        -- Reclaim: if the row was marked deleted or pending_removal
                        -- (i.e. missing from the timeline for >= grace cycles),
                        -- bring it back to 'new' so the indexer reprocesses it.
@@ -2804,11 +2835,13 @@ FILTER_MAX_PEOPLE = 5
 def _filter_clause(person_ids: list[int] | None = None, place: str | None = None,
                    tag: str | None = None, date_from: int | None = None,
                    date_to: int | None = None, only_favorites: bool = False,
-                   user_id: int | None = None, include_archived: bool = False) -> tuple[str, list]:
+                   user_id: int | None = None, include_archived: bool = False,
+                   person_groups: list[list[int]] | None = None, kind: str | None = None) -> tuple[str, list]:
     """WHERE clause (over alias ``p``) for the combinable photo filters.
 
     Every person in ``person_ids`` must appear in the photo (AND), which is
-    what "photos of A and B together" means.
+    what "photos of A and B together" means. ``person_groups`` does the same
+    with groups of ids: several people rows may carry the same name.
     """
     where = [
         "p.status='done'", "p.thumb_path IS NOT NULL", "p.thumb_path != ''", "p.hidden = 0",
@@ -2819,12 +2852,19 @@ def _filter_clause(person_ids: list[int] | None = None, place: str | None = None
     for pid in (person_ids or [])[:FILTER_MAX_PEOPLE]:
         where.append("EXISTS (SELECT 1 FROM faces f WHERE f.photo_uid = p.uid AND f.person_id = ?)")
         params.append(int(pid))
+    for ids in (person_groups or [])[:FILTER_MAX_PEOPLE]:
+        marks = ",".join("?" * len(ids))
+        where.append(f"EXISTS (SELECT 1 FROM faces f WHERE f.photo_uid = p.uid AND f.person_id IN ({marks}))")
+        params.extend(int(pid) for pid in ids)
     if place:
         where.append("p.place IS NOT NULL AND p.place COLLATE NOCASE LIKE ? ESCAPE '\\'")
         params.append(f"%{_like_escape(place)}%")
     if tag:
         where.append("EXISTS (SELECT 1 FROM photo_tags pt WHERE pt.photo_uid = p.uid AND pt.tag = ?)")
         params.append(tag.strip().lower())
+    if kind:
+        where.append("EXISTS (SELECT 1 FROM photo_kinds pk WHERE pk.photo_uid = p.uid AND pk.kind = ?)")
+        params.append(kind)
     if date_from is not None:
         where.append("p.capture_time >= ?")
         params.append(int(date_from))
@@ -2837,12 +2877,94 @@ def _filter_clause(person_ids: list[int] | None = None, place: str | None = None
     return " AND ".join(where), params
 
 
-def filtered_photos(limit: int = 200, offset: int = 0, **filters) -> list[sqlite3.Row]:
-    """Photos matching every given filter (see `_filter_clause`), newest first."""
-    clause, params = _filter_clause(**filters)
+def named_people() -> list[tuple[int, str]]:
+    """(id, name) of every named person who has photos, most photographed first."""
+    with get_conn() as conn:
+        return [(r["id"], r["name"]) for r in conn.execute(
+            "SELECT id, name FROM people WHERE name IS NOT NULL AND TRIM(name) != '' AND photo_count > 0 "
+            "ORDER BY photo_count DESC")]
+
+
+def event_cursor() -> str | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT value FROM sync_state WHERE key = 'event_cursor'").fetchone()
+        return row[0] if row else None
+
+
+def set_event_cursor(cursor: str | None) -> None:
+    with get_conn() as conn:
+        conn.execute("INSERT INTO sync_state (key, value) VALUES ('event_cursor', ?) "
+                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (cursor,))
+
+
+def set_photo_kinds(kinds: dict[str, list[str]]) -> int:
+    """Store Proton's categories for these photos; writes only what changed, returns how many photos did."""
+    with get_conn() as conn:
+        known = {r[0] for r in conn.execute("SELECT uid FROM photos")}
+        current: dict[str, set[str]] = {}
+        for uid, kind in conn.execute("SELECT photo_uid, kind FROM photo_kinds"):
+            current.setdefault(uid, set()).add(kind)
+    changed = [(uid, set(ks)) for uid, ks in kinds.items() if uid in known and set(ks) != current.get(uid, set())]
+    for start in range(0, len(changed), UPSERT_CHUNK):
+        chunk = changed[start:start + UPSERT_CHUNK]
+        with get_conn() as conn:
+            conn.executemany("DELETE FROM photo_kinds WHERE photo_uid = ?", [(uid,) for uid, _ in chunk])
+            conn.executemany("INSERT OR IGNORE INTO photo_kinds (photo_uid, kind) "
+                             "SELECT uid, ? FROM photos WHERE uid = ?", [(k, uid) for uid, ks in chunk for k in ks])
+    return len(changed)
+
+
+def kind_counts() -> list[tuple[str, int]]:
+    """Proton categories with their number of visible photos, largest first."""
+    clause, params = _filter_clause()
+    with get_conn() as conn:
+        return [(r[0], r[1]) for r in conn.execute(
+            f"SELECT pk.kind, COUNT(*) AS n FROM photo_kinds pk JOIN photos p ON p.uid = pk.photo_uid "
+            f"WHERE {clause} GROUP BY pk.kind ORDER BY n DESC", params)]
+
+
+def saved_searches(user_id: int) -> list[dict]:
+    with get_conn() as conn:
+        return [{"id": r["id"], "name": r["name"], "query": json.loads(r["query"])} for r in conn.execute(
+            "SELECT id, name, query FROM saved_searches WHERE user_id = ? ORDER BY name COLLATE NOCASE", (user_id,))]
+
+
+def save_search(user_id: int, name: str, query: dict) -> int:
+    """Create a saved search, or replace the user's one of the same name."""
     with get_conn() as conn:
         return conn.execute(
-            f"SELECT p.* FROM photos p WHERE {clause} ORDER BY p.capture_time DESC LIMIT ? OFFSET ?",
+            "INSERT INTO saved_searches (user_id, name, query, created_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(user_id, name) DO UPDATE SET query = excluded.query RETURNING id",
+            (user_id, name, json.dumps(query), int(time.time()))).fetchone()[0]
+
+
+def delete_saved_search(user_id: int, search_id: int) -> bool:
+    with get_conn() as conn:
+        return conn.execute("DELETE FROM saved_searches WHERE id = ? AND user_id = ?",
+                            (search_id, user_id)).rowcount > 0
+
+
+def reject_names(person_id: int, cluster_ids: list[int]) -> int:
+    """Remember that these clusters are not ``person_id``; returns how many were recorded."""
+    with get_conn() as conn:
+        return sum(conn.execute(
+            "INSERT OR IGNORE INTO name_rejections (person_id, cluster_id) "
+            "SELECT ?, id FROM people WHERE id = ?", (person_id, cid)).rowcount for cid in cluster_ids)
+
+
+def name_rejections() -> set[tuple[int, int]]:
+    with get_conn() as conn:
+        return {(r[0], r[1]) for r in conn.execute("SELECT person_id, cluster_id FROM name_rejections")}
+
+
+def filtered_photos(limit: int = 200, offset: int = 0, oldest_first: bool = False,
+                    **filters) -> list[sqlite3.Row]:
+    """Photos matching every given filter (see `_filter_clause`), newest first by default."""
+    clause, params = _filter_clause(**filters)
+    order = "ASC" if oldest_first else "DESC"
+    with get_conn() as conn:
+        return conn.execute(
+            f"SELECT p.* FROM photos p WHERE {clause} ORDER BY p.capture_time {order} LIMIT ? OFFSET ?",
             [*params, limit, offset],
         ).fetchall()
 

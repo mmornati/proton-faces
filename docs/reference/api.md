@@ -58,6 +58,7 @@ Authentication is via `Authorization: Bearer <token>`. Get a token from `POST /a
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
+| GET | `/api/kinds` | read | `{kinds: [{name, count}, ...]}`: Proton's photo categories (`Selfies`, `Screenshots`, …), usable as `kind=` on `/api/photos` and `/api/search` |
 | GET | `/api/tags` | read | `{tags: [{name, count}, ...]}` |
 
 ## Albums
@@ -95,12 +96,17 @@ Authentication is via `Authorization: Bearer <token>`. Get a token from `POST /a
 | GET | `/api/faces/{id}/suggest?limit=5` | read | Ranked "who might this be" people (face→person-mean-embedding similarity) |
 | POST | `/api/faces/{id}/person` | write | Assign (`{person_id}` or `{name}`); propagation kicks in |
 | POST | `/api/faces/{id}/unassign` | write | Unassign from person |
+| GET | `/api/people/name-suggestions?limit=20&per_person=24` | read | Unnamed groups that look like a named person |
+| POST | `/api/people/{id}/reject` | write | `{source_ids}`: never suggest these groups for this person again |
 
 ## Search
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| GET | `/api/search?q=dog&limit=100&offset=0` | read | CLIP text search, paginated with `offset`; archived and hidden photos are left out. A city of the library in `q` becomes a place filter (`detect_place=false` turns it off) and the response then carries `interpreted: {place, query}`. `sort` is `relevance`, `date_desc` or `date_asc`: the date orders sort the 300 best matches by date |
+| GET | `/api/search?q=dog&limit=100&offset=0` | read | CLIP text search, paginated with `offset`; archived and hidden photos are left out. A city of the library in `q` becomes a place filter (`detect_place=false` turns it off) and the response then carries `interpreted: {place, query, people?, dates?}`. Named people and dates are read too (`detect_people=false`, `detect_dates=false`); `tz_offset` is the browser's `getTimezoneOffset()`. `sort` is `relevance`, `date_desc` or `date_asc`: the date orders sort the 300 best matches by date |
+| GET | `/api/searches` | read | Your saved searches |
+| POST | `/api/searches` | write | `{name, query: {q, people, place, tag, kind, from, to, fav}}`; the same name replaces it |
+| DELETE | `/api/searches/{id}` | write | Delete one of your saved searches |
 | POST | `/api/search/face` (multipart upload) | read | Face search by example |
 
 ## Admin: users

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { CACHE_FILE_GLOB, classifyMediaType, clearCacheFiles, exceedsVideoTempCap, headResponseHeaders, isValidUid, MAX_UID_BATCH, nodeToJson, parseJsonBody, parseRange, sanitizedErrorBody, STALE_WORK_FILE_GLOB, sweepStaleWorkFiles, type PhotoNodeLike, withTimeoutSignal } from '../src/helpers';
+import { BRIDGE_APP_VERSION, CACHE_FILE_GLOB, classifyMediaType, clearCacheFiles, exceedsVideoTempCap, headResponseHeaders, isValidEventId, isValidUid, MAX_UID_BATCH, nodeToJson, parseJsonBody, parseRange, sanitizedErrorBody, STALE_WORK_FILE_GLOB, summarizeEvents, sweepStaleWorkFiles, tagNames, type PhotoNodeLike, withTimeoutSignal } from '../src/helpers';
 
 function makeNode(overrides: Partial<PhotoNodeLike> = {}): PhotoNodeLike {
     return {
@@ -483,5 +483,54 @@ describe('withTimeoutSignal', () => {
         } finally {
             clear();
         }
+    });
+});
+
+describe('BRIDGE_APP_VERSION', () => {
+    test('identifies a third-party client, never the official CLI', () => {
+        expect(BRIDGE_APP_VERSION).toMatch(/^external-drive-[a-z_]+@\d+\.\d+\.\d+-(stable|beta|alpha)$/);
+    });
+});
+
+describe('summarizeEvents', () => {
+    test('no event keeps the cursor', () => {
+        expect(summarizeEvents([], 'e1')).toEqual({ eventId: 'e1', refresh: false, changed: [], removed: [] });
+    });
+
+    test('keeps the last state of each node and advances the cursor', () => {
+        const out = summarizeEvents(
+            [
+                { type: 'node_created', eventId: 'e2', nodeUid: 'a', isTrashed: false },
+                { type: 'node_updated', eventId: 'e3', nodeUid: 'b', isTrashed: true },
+                { type: 'node_updated', eventId: 'e4', nodeUid: 'a', isTrashed: true },
+                { type: 'node_updated', eventId: 'e5', nodeUid: 'b', isTrashed: false },
+                { type: 'node_deleted', eventId: 'e6', nodeUid: 'c' },
+            ],
+            'e1',
+        );
+        expect(out).toEqual({ eventId: 'e6', refresh: false, changed: ['b'], removed: ['a', 'c'] });
+    });
+
+    test('fast forward only moves the cursor', () => {
+        expect(summarizeEvents([{ type: 'fast_forward', eventId: 'e9' }], null).eventId).toBe('e9');
+    });
+
+    test('tree refresh asks for a full scan; tree removal does too without moving the cursor', () => {
+        expect(summarizeEvents([{ type: 'tree_refresh', eventId: 'e9' }], 'e1')).toMatchObject({ refresh: true, eventId: 'e9' });
+        expect(summarizeEvents([{ type: 'tree_remove', eventId: 'none' }], 'e1')).toMatchObject({ refresh: true, eventId: 'e1' });
+    });
+});
+
+describe('isValidEventId', () => {
+    test('accepts opaque ids, rejects path and query characters', () => {
+        expect(isValidEventId('ACXDmTaBub14w-_==')).toBe(true);
+        for (const bad of ['', '../x', 'a?b', 'a/b', 'x'.repeat(257)]) expect(isValidEventId(bad)).toBe(false);
+    });
+});
+
+describe('tagNames', () => {
+    test('maps known tags, keeps unknown numbers, tolerates none', () => {
+        expect(tagNames([1, 5, 42])).toEqual(['Screenshots', 'Selfies', '42']);
+        expect(tagNames(undefined)).toEqual([]);
     });
 });

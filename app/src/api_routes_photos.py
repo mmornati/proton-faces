@@ -11,6 +11,7 @@ import logging
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
 import api  # noqa: E402  (intentional: see api_common docstring)
+import store
 from auth import CurrentUser, require_role, require_user
 from store import (
     all_albums,
@@ -52,7 +53,7 @@ def api_photos(limit: int = 200, offset: int = 0, place: str | None = None,
                include_archived: bool = False, tag: str | None = None,
                after: int | None = None,
                person: list[int] | None = Query(None), date_from: int | None = None,
-               date_to: int | None = None, cursor: str | None = None,
+               date_to: int | None = None, cursor: str | None = None, kind: str | None = None,
                user: CurrentUser = Depends(require_user)):
     """List photos with optional filters.
 
@@ -60,16 +61,16 @@ def api_photos(limit: int = 200, offset: int = 0, place: str | None = None,
     pass it back as ``cursor`` for the next page instead of ``offset``.
 
     ``person`` (repeatable: photos with all of them), ``date_from`` /
-    ``date_to`` (epoch seconds), ``place``, ``tag`` and ``only_favorites``
+    ``date_to`` (epoch seconds), ``place``, ``tag``, ``kind`` (Proton category) and ``only_favorites``
     combine; a single tag / place / favorites filter keeps its dedicated,
     index-tuned query.
     """
     limit = api._clamp_limit(limit)
     offset = api._clamp_offset(offset)
     simple = sum(bool(x) for x in (tag, place, only_favorites))
-    if person or date_from is not None or date_to is not None or simple > 1:
+    if person or kind or date_from is not None or date_to is not None or simple > 1:
         rows = filtered_photos(limit=limit, offset=offset, **api._photo_filters(
-            person, place, tag, date_from, date_to, only_favorites, user.id, include_archived))
+            person, place, tag, date_from, date_to, only_favorites, user.id, include_archived, kind))
     elif tag:
         rows = photos_by_tag(tag, limit=limit, offset=offset)
     elif place:
@@ -136,6 +137,12 @@ def api_duplicates(limit: int = 200, user: CurrentUser = Depends(require_user)):
             "photos": api._user_photos(user.id, members, fav_set=fav_set, face_count_set=face_counts),
         })
     return {"groups": out}
+
+
+@router.get("/api/kinds")
+def api_kinds():
+    """Proton's own photo categories (selfies, screenshots, ...) with photo counts."""
+    return {"kinds": [{"name": name, "count": count} for name, count in store.kind_counts()]}
 
 
 @router.get("/api/tags")

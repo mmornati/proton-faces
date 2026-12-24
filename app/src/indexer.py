@@ -23,6 +23,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+import httpx
 import numpy as np
 from PIL import Image
 
@@ -46,6 +47,7 @@ from store import (
     current_cache_generation,
     delete_empty_people,
     deleted_photos_to_purge,
+    event_cursor,
     get_photos,
     get_photos_keyset,
     get_photos_without_gps,
@@ -58,11 +60,13 @@ from store import (
     purge_deleted_photo_media,
     release_download_claims,
     reset_stuck_fullres,
+    set_event_cursor,
     set_photo_done,
     set_photo_duration,
     set_photo_error,
     set_photo_full,
     set_photo_gps,
+    set_photo_kinds,
     set_photos_error,
     sync_albums,
     transaction,
@@ -560,6 +564,12 @@ def _sync_once() -> None:
         log.info("sync: %d remote, %d new, %d gone", len(remote), new, len(gone))
     else:
         log.info("sync: %d remote, no new, %d gone", len(remote), len(gone))
+
+    kinds = {i["uid"]: i["tags"] for i in ids if "tags" in i}  # an older bridge sends none
+    if kinds:
+        changed = set_photo_kinds(kinds)
+        if changed:
+            log.info("sync: Proton categories updated for %d photos", changed)
 
     # Retry photos that failed previously, but respect the retry budget so a
     # permanently-failing row isn't resurrected forever (reset_stuck_fullres
@@ -1526,7 +1536,11 @@ def start() -> list[threading.Thread]:
 def _run_full_scan_and_cleanup() -> None:
     """Run a full scan then purge thumbnails for confirmed-deleted rows."""
     with telemetry.job_run("sync"):
+        # Taken before the scan, so a change made during it is seen afterwards.
+        cursor = None if event_cursor() else _latest_event_cursor()
         _sync_once()
+        if cursor:
+            set_event_cursor(cursor)
         try:
             cleanup_deleted()
         except Exception as exc:  # pragma: no cover
@@ -1613,7 +1627,9 @@ def _sync_loop() -> None:
         # removals, so a truncated tip listing can't cause false deletions.
         try:
             with telemetry.job_run("sync_tip"):
-                new_uploads = _tip_check(cfg)
+                new_uploads = _event_check()
+                if new_uploads is None:
+                    new_uploads = _tip_check(cfg)
         except BridgeTransientError as exc:
             log.warning("tip check skipped: Proton unavailable (%s), retrying next cycle", exc.status_code)
             _runtime["last_sync_error"] = f"{type(exc).__name__}: {exc}"
@@ -1623,7 +1639,7 @@ def _sync_loop() -> None:
             _runtime["last_sync_error"] = f"{type(exc).__name__}: {exc}"
             continue
         if new_uploads:
-            log.info("tip check: new uploads detected; running full scan")
+            log.info("remote changes need a full scan; running it now")
             try:
                 _run_full_scan_and_cleanup()
             except Exception as exc:  # pragma: no cover
@@ -1633,6 +1649,52 @@ def _sync_loop() -> None:
                 set_sync_config({"last_full_scan": time.time()})
         # else: nothing new — loop around and sleep until the next wakeup.
         # (The sidecar flush runs on its own thread — see _sidecar_loop.)
+
+
+def _latest_event_cursor() -> str | None:
+    try:
+        return get_bridge().events().get("eventId")
+    except Exception as exc:
+        log.info("event sync unavailable (%s); staying on tip checks", exc)
+        return None
+
+
+def _event_check() -> bool | None:
+    """Apply what changed on Proton since the last check, without listing the library.
+
+    Returns False when up to date, True when a full scan is needed, and None when
+    events are unavailable (no cursor yet, older bridge, demo): use the tip check.
+    New and edited photos are upserted, album membership included; removed ones are
+    only staged, and the full scan confirms them after the usual grace period.
+    """
+    cursor = None if settings.sync_limit else event_cursor()
+    if not cursor:
+        return None
+    bridge = get_bridge()
+    try:
+        events = bridge.events(cursor)
+    except httpx.HTTPStatusError as exc:
+        log.warning("event check failed (%s); next full scan starts from a new cursor", exc)
+        set_event_cursor(None)
+        return None
+    if events.get("refresh"):
+        set_event_cursor(None)
+        return True
+    changed = events.get("changed") or []
+    new = 0
+    for start in range(0, len(changed), NODES_BATCH):
+        # Albums and the video half of a live photo have events too; the timeline lists neither.
+        items = [i for i in bridge.nodes(changed[start : start + NODES_BATCH])
+                 if not i.get("missing") and str(i.get("mediaType") or "").startswith(("image/", "video/"))
+                 and i.get("mainPhotoNodeUid") in (None, i["uid"])]
+        new += upsert_photos(_rows_from_items(items))
+        set_photo_kinds({i["uid"]: i.get("tags") or [] for i in items})
+    removed = mark_pending_removal(events.get("removed") or [])
+    if events.get("eventId"):
+        set_event_cursor(events["eventId"])
+    if changed or removed:
+        log.info("events: %d changed, %d new, %d removed", len(changed), new, removed)
+    return False
 
 
 def _tip_check(cfg: dict) -> bool:

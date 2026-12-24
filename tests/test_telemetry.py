@@ -331,6 +331,7 @@ class TestJobs:
         def fail():
             raise RuntimeError("proton down")
 
+        monkeypatch.setattr(indexer, "event_cursor", lambda: "e1")
         monkeypatch.setattr(indexer, "_sync_once", fail)
         with pytest.raises(RuntimeError):
             indexer._run_full_scan_and_cleanup()

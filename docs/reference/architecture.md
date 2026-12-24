@@ -113,7 +113,9 @@ sequenceDiagram
 
 ### Sync
 
-`sync_once()` is cheap: it fetches only `{uid, captureTime}` from the bridge (no per-photo metadata decryption), diffs against the local DB, marks gone photos as `deleted`, and queues metadata fetches only for uids it hasn't seen before.
+`sync_once()` is cheap: it fetches only `{uid, captureTime}` from the bridge (no per-photo metadata decryption), diffs against the local DB, marks gone photos as `deleted`, and queues metadata fetches only for uids it hasn't seen before. The same listing carries Proton's photo categories, stored in `photo_kinds`.
+
+Between full scans, each `SYNC_INTERVAL` tick asks the bridge's `/events` for what changed since a cursor kept in `sync_state`. New and edited photos are upserted at once; removed ones are only staged as `pending_removal`, and the full scan confirms them after the grace period. The first cursor is taken just before a full scan. When Proton says the cursor is too old, the next pass is a full scan; when events are unavailable, the indexer falls back to checking the newest photos (`SYNC_TIP_SIZE`).
 
 ### Downloader
 

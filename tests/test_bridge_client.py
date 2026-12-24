@@ -143,6 +143,18 @@ class TestAlbumsAndThumbnails:
         bc = client_factory(handler)
         assert bc.albums()["albums"][0]["name"] == "Trip"
 
+    def test_events(self, client_factory):
+        seen = []
+
+        def handler(req):
+            seen.append(str(req.url))
+            return httpx.Response(200, json={"eventId": "e2", "refresh": False, "changed": [], "removed": []})
+
+        bc = client_factory(handler)
+        assert bc.events()["eventId"] == "e2"
+        bc.events("e1")
+        assert seen == ["http://bridge.test/events", "http://bridge.test/events?since=e1"]
+
     def test_thumbnails_posts(self, client_factory):
         def handler(req):
             assert json.loads(req.content) == {"uids": ["a"]}

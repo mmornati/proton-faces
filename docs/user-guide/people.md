@@ -83,6 +83,12 @@ Above the grid is a "Suggested merges" strip that lists pairs of clusters whose 
 
 The list is computed with a vectorized `(N×D) @ (D×N)` matrix multiply, so it stays cheap even on thousands of clusters.
 
+## Who is this?
+
+The box **Who is this?** lists, for each named person, the unnamed groups that look like them. All groups start selected: click a face to leave it out, then **Yes, it's them**. Selected groups are merged into the person, the others are remembered as "not them" and never suggested again for that person. **None of them** rejects the whole row. Nothing is merged without your click, and merges can be undone from **Recent merges**.
+
+Each person is compared through five prototype faces instead of one average, so a child at 2 and at 10 both count. A group is suggested only above 50 % similarity, when the runner-up is at least 5 points behind, and when it never shares a photo with that person. On a real 80k-photo library this suggests about 12 times more groups than a single average at the same threshold, for a comparable error rate on faces whose person is known (1.1 %).
+
 ## Per-person map
 
 Click **Map** on any card. A Leaflet map opens with one clustered marker per city where this person has been photographed. Click a marker to filter the photo grid to that place + person.

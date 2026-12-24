@@ -687,17 +687,20 @@ body.selecting .card img { cursor: pointer; }
 #filterchips[hidden] { display: none; }
 #searchopts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 0 0; font-size: 13px; color: var(--muted); }
 #searchopts[hidden], #searchplace[hidden] { display: none; }
-#searchplace { margin-right: auto; }
+#searchplace { display: flex; flex-wrap: wrap; gap: 6px; margin-right: auto; }
 #searchplace .fchip b { font-weight: 700; }
 #s-sort { width: auto; }
 .fchip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 4px 3px 10px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-strong); font-size: 13px; font-weight: 600; }
 .fchip button { width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: inherit; font-size: 16px; line-height: 1; cursor: pointer; }
+.fchip button.fopen { width: auto; font: inherit; }
+#filterpanel .flabel { display: block; margin-bottom: 4px; color: var(--muted); font-size: 12px; font-weight: 600; }
 .fclearall { padding: 3px 10px; border: 0; background: transparent; color: var(--muted); font-size: 13px; cursor: pointer; }
 @media (max-width: 940px) {
   #filterpanel { left: 8px; right: 8px; width: auto; top: calc(var(--topbar-h, 118px) + 4px); }
   #filterpanel input, #filterpanel select { font-size: 16px; min-height: 40px; }
   #btn-filter .lbl { display: none; }
   .fchip button { width: 30px; height: 30px; }
+  .fchip button.fopen { width: auto; }
 }
 
 /* ----- Merge undo / split ----- */

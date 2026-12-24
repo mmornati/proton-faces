@@ -122,6 +122,7 @@ def _reset_module_state():
 
         api._dups_cache = None
         api._suggested_cache.clear()
+        api._name_suggestions_cache = None
         api._photo_dups_cache = None
         api._anchors_cache = None
         api._people_cache.clear()
@@ -132,6 +133,7 @@ def _reset_module_state():
         import api_common
         api_common._serving_model_cache = None
         api_common._city_index_cache = None
+        api_common._people_index_cache = None
         api._bridge_health_cache = None
         api._indexer_proxy_cache = None
         api._indexer_proxy_client = None

@@ -30,6 +30,18 @@ This produces `credentials/auth-session.json` with `chmod 600` and prints the pa
 
 If you already completed these steps on another machine, you don't need to log in again — export from the store you used (below) and copy the file over.
 
+## Alternative: sign in from the bridge, without the CLI
+
+The bridge can create its own session, so you do not need the CLI at all:
+
+```bash
+mkdir -p credentials && touch credentials/auth-session.json && chmod 600 credentials/auth-session.json
+docker compose run --rm proton-bridge login
+docker compose up -d --force-recreate proton-bridge
+```
+
+Open the printed address in any browser and sign in on Proton's own page; the bridge never sees your password. Proton then lists the session under this project's client name (`external-drive-proton_faces`) instead of the official CLI's. The `touch` matters: Docker would otherwise create a directory at that path. The container writes as UID 1000, which must be able to write the file.
+
 ## Where the CLI keeps the session
 
 After `auth login`, the Proton Drive CLI stores the session in your OS secret store (or `pass`, if you configured `PROTON_DRIVE_CREDENTIALS_STORE=pass`).
