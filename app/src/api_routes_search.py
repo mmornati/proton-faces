@@ -26,7 +26,7 @@ def api_search(q: str = Query(..., max_length=300), limit: int = 60, offset: int
                 person: list[int] | None = Query(None), place: str | None = None,
                 tag: str | None = None, date_from: int | None = None, date_to: int | None = None,
                 only_favorites: bool = False, sort: str = "relevance", detect_place: bool = True,
-                detect_people: bool = True, detect_dates: bool = True, tz_offset: int = 0,
+                detect_people: bool = True, detect_dates: bool = True, detect_text: bool = True, tz_offset: int = 0,
                 kind: str | None = None,
                 user: CurrentUser = Depends(require_user)):
     """Semantic text search over photo captions, optionally within filters.
@@ -37,6 +37,9 @@ def api_search(q: str = Query(..., max_length=300), limit: int = 60, offset: int
     dates ("plage été 2022") are read the same way, with ``detect_people`` and
     ``detect_dates``; ``tz_offset`` is the browser's ``getTimezoneOffset()``. ``sort`` is ``relevance``,
     ``date_desc`` or ``date_asc``: the date orders sort the best matches by date.
+
+    With ``OCR_ENABLED``, photos where every word left in ``q`` is written come first
+    (``detect_text=false`` ranks by appearance only).
     """
     import search_query
 
@@ -85,7 +88,14 @@ def api_search(q: str = Query(..., max_length=300), limit: int = 60, offset: int
           or date_from is not None or date_to is not None):
         allowed = api.filtered_photo_uids(**filters)
     with telemetry.search_timer("text", "match"):
-        out = api._semantic_search(vec, limit, user.id, offset, allowed, sort, model)
+        written = None
+        if detect_text and api.settings.ocr_enabled:
+            written = store.photos_with_words(search_query.written_words(parsed.text))
+            if allowed is not None:
+                written &= allowed
+        out = api._semantic_search(vec, limit, user.id, offset, allowed, sort, model, first=written)
+    if written:
+        interpreted = {**(interpreted or {"place": None, "query": parsed.text}), "text": parsed.text}
     if interpreted:
         out["interpreted"] = interpreted
     return out

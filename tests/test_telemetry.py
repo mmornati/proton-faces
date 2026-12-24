@@ -234,7 +234,7 @@ class TestSearchMetrics:
         import numpy as np
 
         monkeypatch.setattr(api, "embed_text", lambda _q, *_a: np.zeros(512, dtype=np.float32))
-        monkeypatch.setattr(api, "_semantic_search", lambda *_a: {"items": []})
+        monkeypatch.setattr(api, "_semantic_search", lambda *_a, **_k: {"items": []})
         query = "my-private-query"
         response = client.get(f"/api/search?q={query}", headers=_bearer(client))
         assert response.status_code == 200

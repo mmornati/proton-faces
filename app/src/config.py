@@ -233,6 +233,10 @@ class Settings:
                                                 self.models_dir / "siglip2")
             self.search_model = "clip"
 
+        # Read the text written in photos (signs, tickets, screenshots) so that
+        # search finds it. The indexer reads thumbnails in the background.
+        self.ocr_enabled = _env_bool("OCR_ENABLED", False)
+
     # Thread-safety knobs
     @property
     def thumbnails_batch(self) -> int:

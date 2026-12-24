@@ -1323,3 +1323,34 @@ class TestClipBackfill:
         monkeypatch.setattr(indexer, "_record_threads", lambda threads: None)
         indexer.start()
         assert "clip-backfill" in started
+
+
+class TestOcr:
+    def _seed(self, app_settings, uid, thumb=True):
+        TestClipBackfill()._seed(app_settings, uid, media_type="image/jpeg", thumb=thumb)
+
+    def test_reads_each_photo_once_and_skips_broken_ones(self, tmp_db, app_settings, monkeypatch):
+        import ocr
+
+        self._seed(app_settings, "a")
+        self._seed(app_settings, "broken", thumb=False)
+        monkeypatch.setattr(ocr, "read_words", lambda img: "boulangerie")
+        assert indexer._ocr_once() == 1
+        assert indexer._ocr_once() == 0
+        assert "broken" in indexer._ocr_failed
+        assert store.photos_with_words(["boulangerie"]) == {"a"}
+
+    @pytest.mark.parametrize("enabled,available,started",
+                             [(True, True, True), (True, False, False), (False, True, False)])
+    def test_thread_starts_only_when_enabled_with_models(self, tmp_db, monkeypatch, enabled, available, started):
+        import ocr
+
+        names = []
+        monkeypatch.setattr(indexer.threading.Thread, "start", lambda self: names.append(self.name))
+        monkeypatch.setattr(ocr, "available", lambda: available)
+        monkeypatch.setattr(indexer.settings, "ocr_enabled", enabled)
+        for name in ("_rebuild_pending", "_sync_albums_once", "sweep_stale_temp_files"):
+            monkeypatch.setattr(indexer, name, lambda: 0)
+        monkeypatch.setattr(indexer, "_record_threads", lambda threads: None)
+        indexer.start()
+        assert ("ocr" in names) is started

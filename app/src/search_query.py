@@ -32,6 +32,13 @@ _PREPOSITIONS = frozenset({
 # town names ("Eu", "Y", "By") never turn a query into a place filter.
 _MIN_SINGLE_WORD = 4
 _MAX_WORDS = 4
+_MIN_WRITTEN_WORD = 3
+# Words that say nothing about a photo when a search is made of them alone.
+_COMMON_WORDS = frozenset({
+    "les", "des", "une", "aux", "sur", "par", "pour", "avec", "dans", "sans", "chez", "est", "sont", "qui", "que",
+    "mon", "mes", "ton", "tes", "son", "ses", "nos", "vos", "leur", "photo", "photos", "image", "images",
+    "the", "and", "for", "with", "without", "from", "near", "our", "your", "his", "her", "their",
+})
 
 
 def normalize(text: str) -> str:
@@ -39,6 +46,20 @@ def normalize(text: str) -> str:
     decomposed = unicodedata.normalize("NFKD", text or "")
     plain = "".join(c for c in decomposed if not unicodedata.combining(c)).lower()
     return " ".join(re.findall(r"[a-z0-9]+", plain))
+
+
+def text_words(text: str) -> list[str]:
+    """Words of a text in any alphabet, lowercase and without accents."""
+    decomposed = unicodedata.normalize("NFKD", text or "")
+    return re.findall(r"[^\W_]+", "".join(c for c in decomposed if not unicodedata.combining(c)).lower())
+
+
+def written_words(text: str) -> list[str]:
+    """Words to look for in the text written on photos; none if they are all too short or too common."""
+    words = [w for w in dict.fromkeys(text_words(text)) if len(w) > 1]
+    if not any(len(w) >= _MIN_WRITTEN_WORD and w not in _COMMON_WORDS for w in words):
+        return []
+    return words
 
 
 def city_of(place: str) -> str:

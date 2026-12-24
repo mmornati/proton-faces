@@ -101,6 +101,17 @@ RUN mkdir -p /models/siglip2 \
     && curl -fsSL -o /models/siglip2/tokenizer.json \
         https://huggingface.co/immich-app/ViT-B-16-SigLIP2__webli/resolve/5f3fc29104ebcf51e9d893af57604badd51a3ea6/textual/tokenizer.json
 
+# PP-OCRv6 small (PaddleOCR, Apache-2.0) for OCR_ENABLED=1: a text detector and
+# a recognizer covering 50 languages, 31 MB together. Taken from the ONNX export
+# inside the RapidOCR wheel on PyPI (the package itself is not installed: it
+# pulls a second OpenCV build); verified against models.sha256.
+RUN mkdir -p /models/ocr \
+    && curl -fsSL -o /tmp/rapidocr.whl \
+        https://files.pythonhosted.org/packages/95/6b/9867b4316ef83931a631470c9a79145a4f1206866085363b012b7bf58c75/rapidocr-3.10.1-py3-none-any.whl \
+    && unzip -p /tmp/rapidocr.whl rapidocr/models/PP-OCRv6_det_small.onnx > /models/ocr/det.onnx \
+    && unzip -p /tmp/rapidocr.whl rapidocr/models/PP-OCRv6_rec_small.onnx > /models/ocr/rec.onnx \
+    && rm /tmp/rapidocr.whl
+
 # InsightFace buffalo_l. The upstream `ensure_available` auto-download points at
 # an http://d1gsb2o3ihr2l5.cloudfront.net URL that no longer resolves (DNS
 # failure), and is not checksum-verifiable. Instead we pull the immutable

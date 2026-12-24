@@ -57,6 +57,7 @@ from store import (
     mark_gps_checked,
     mark_pending_removal,
     photos_missing_clip,
+    photos_missing_words,
     purge_deleted_photo_media,
     release_download_claims,
     reset_stuck_fullres,
@@ -67,6 +68,7 @@ from store import (
     set_photo_full,
     set_photo_gps,
     set_photo_kinds,
+    set_photo_words,
     set_photos_error,
     sync_albums,
     transaction,
@@ -1523,6 +1525,13 @@ def start() -> list[threading.Thread]:
         threading.Thread(target=_supervised(_sidecar_loop), name="sidecar", daemon=True),
         threading.Thread(target=_supervised(_clip_backfill_loop), name="clip-backfill", daemon=True),
     ]
+    if settings.ocr_enabled:
+        import ocr
+
+        if ocr.available():
+            threads.append(threading.Thread(target=_supervised(_ocr_loop), name="ocr", daemon=True))
+        else:
+            log.warning("OCR_ENABLED=1 but %s is incomplete; text in photos is not read", settings.models_dir / "ocr")
     for i in range(settings.workers):
         threads.append(threading.Thread(target=_supervised(_worker_loop), name=f"worker-{i}", daemon=True))
     for t in threads:
@@ -1946,6 +1955,42 @@ def _clip_backfill_loop() -> None:
             time.sleep(1)
         else:
             time.sleep(_CLIP_BACKFILL_IDLE_SEC)
+
+
+_OCR_BATCH = 32
+_OCR_IDLE_SEC = 600
+_ocr_failed: set[str] = set()
+
+
+def _ocr_once(batch: int = _OCR_BATCH) -> int:
+    """Read the text in the thumbnails of done photos not read yet; return how many were read."""
+    import ocr
+
+    found = []
+    for r in photos_missing_words(limit=batch, exclude=_ocr_failed):
+        try:
+            with Image.open(settings.thumb_dir / r["thumb_path"]) as img:
+                found.append((r["uid"], ocr.read_words(img)))
+        except Exception as exc:
+            _ocr_failed.add(r["uid"])
+            log.warning("ocr: skipping %s: %s", r["uid"], exc)
+    if found:
+        set_photo_words(found)
+    return len(found)
+
+
+def _ocr_loop() -> None:
+    while True:
+        try:
+            n = _ocr_once()
+        except Exception as exc:  # pragma: no cover
+            log.exception("ocr error: %s", exc)
+            n = 0
+        if n:
+            log.info("ocr: read %d photos", n)
+            time.sleep(1)
+        else:
+            time.sleep(_OCR_IDLE_SEC)
 
 
 def _gps_loop() -> None:
