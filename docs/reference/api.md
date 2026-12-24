@@ -87,6 +87,7 @@ Authentication is via `Authorization: Bearer <token>`. Get a token from `POST /a
 | GET | `/api/people/{id}/map` | read | Per-person map markers |
 | GET | `/api/people/duplicates?threshold=0.40&limit=50` | read | Suggested merges |
 | POST | `/api/people/{id}/name` | write | Rename (auto-merges if name exists) |
+| PUT | `/api/people/{id}/aliases` | write | Replace a named person's other names `{aliases: [...]}` (20 at most) |
 | POST | `/api/people/{src}/merge` | write | Explicit merge `{target_id}`; returns `undo_id` |
 | GET | `/api/people/merges?limit=20` | read | Merges of the last 30 days that can be undone |
 | POST | `/api/people/merges/{id}/undo` | write | Undo a merge; `409` when it can no longer be undone |

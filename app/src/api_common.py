@@ -311,10 +311,12 @@ def _people_all_cached(q: str | None = None) -> list:
         if full is not None:
             return full
         rows = api.all_people(q=q)
+        aliases = store.people_aliases()
         full = [
             {
                 "id": r["id"],
                 "name": r["name"],
+                "aliases": aliases.get(r["id"], []),
                 "cover_uid": r["cover_uid"],
                 "cover_face_id": r["cover_face_id"],
                 "face_count": r["face_count"],
@@ -773,7 +775,7 @@ def _people_index() -> dict:
 
     now = time.time()
     if _people_index_cache is None or now - _people_index_cache[0] >= _PEOPLE_INDEX_TTL:
-        _people_index_cache = (now, search_query.build_people_index(store.named_people()))
+        _people_index_cache = (now, search_query.build_people_index(store.named_people(), store.people_aliases()))
     return _people_index_cache[1]
 
 

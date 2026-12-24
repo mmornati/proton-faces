@@ -18,6 +18,7 @@ import argparse
 import getpass
 import logging
 import os
+import sqlite3
 import sys
 
 import uvicorn
@@ -61,6 +62,14 @@ logging.basicConfig(
 
 def _env_bool(key: str, default: bool) -> bool:
     return os.environ.get(key, str(default)).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _ensure_schema() -> None:
+    """Create the tables this version adds: the app may start before the upgraded indexer does."""
+    try:
+        store.init_db()
+    except sqlite3.OperationalError as exc:
+        logging.getLogger(__name__).warning("schema check skipped, the indexer will do it: %s", exc)
 
 
 def _uvicorn_workers() -> int:
@@ -232,6 +241,8 @@ def main() -> None:
     _share_demo_signing_secret()
     from auth import require_signing_secret
     require_signing_secret()
+
+    _ensure_schema()
 
     # DEMO_MODE: auto-create a default `demo` admin on first run so the login
     # screen is reachable without any one-shot script.

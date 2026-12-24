@@ -6,9 +6,23 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 
 ## Unreleased
 
+## 1.9.0 — 2026-12-24
+
+Highlights: people can have several names, and search can find the text written in photos.
+
+### Upgrade notes
+
+- Pull both images and restart all three services. There is no new required setting.
+- Reading text in photos is off by default. To turn it on, set `OCR_ENABLED=1` on **both** the indexer and the app; see [Search → Text in photos](user-guide/search.md#text-in-photos).
+
 ### Added
 
 - `OCR_ENABLED=1` (off by default): search finds the text written in photos, such as signs, tickets and screenshots.
+- Other names for people ("Mamie", a nickname): understood by search, face tagging and the People search box.
+
+### Fixed
+
+- The app creates the tables a new version adds, instead of failing on some pages until the upgraded indexer has started.
 
 ## 1.8.0 — 2026-12-24
 

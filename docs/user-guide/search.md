@@ -46,7 +46,7 @@ Named people and dates are read the same way, in French and English, each shown 
 | `gâteau août 2021`, `beach last summer` | The words, within these dates |
 | `14/07/2019`, `2018-2020`, `il y a 3 ans`, `last month` | Dates alone list the photos, newest first |
 
-- A first name works when only one named person has it; otherwise type the full name. First names that are also everyday words (Pierre, Rose, Marine, Grace…) need a capital letter.
+- A first name works when only one named person has it; otherwise type the full name or give that person [another name](people.md#other-names), such as "Mamie". First names that are also everyday words (Pierre, Rose, Marine, Grace…) need a capital letter.
 - A month or a season is a date only with a year or "dernier" / "last". "Jardin en été" still goes to the search model, which knows what summer looks like. Winter 2021 runs from December 2021 to February 2022.
 - "Il y a 3 ans" means that whole calendar year, "last week" the previous Monday to Sunday.
 

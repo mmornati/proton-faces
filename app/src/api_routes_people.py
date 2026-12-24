@@ -13,6 +13,7 @@ import numpy as np
 from fastapi import APIRouter, Body, Depends, HTTPException
 
 import api  # noqa: E402  (intentional: see api_common docstring)
+import api_common
 from auth import CurrentUser, require_role, require_user
 from store import (
     MergeUndoError,
@@ -35,6 +36,7 @@ from store import (
     record_merge,
     reject_names,
     rename_person,
+    set_person_aliases,
     set_person_cover_face_if_unset,
     similar_faces,
     snapshot_merge,
@@ -72,7 +74,7 @@ def api_people(limit: int = 200, offset: int = 0, q: str | None = None,
     full = api._people_all_cached(q=q)
     if q:
         ql = q.lower()
-        full = [p for p in full if (p.get("name") or "").lower().find(ql) >= 0]
+        full = [p for p in full if any(ql in n.lower() for n in [p.get("name") or "", *p.get("aliases", [])])]
     hidden_small = 0
     if not include_small:
         min_photos = api.settings.min_cluster_size
@@ -301,6 +303,35 @@ def api_rename_person(person_id: int, body: dict = Body(...),
     api._invalidate_dups_cache()
     api._invalidate_people_cache()
     return {"ok": True, "merged": False}
+
+
+MAX_ALIASES = 20
+
+
+@router.put("/api/people/{person_id}/aliases")
+def api_set_aliases(person_id: int, body: dict = Body(...),
+                    user: CurrentUser = Depends(require_role("write"))):
+    """Replace a named person's other names ("Mamie"), which search and face tagging then accept."""
+    import search_query
+
+    aliases = body.get("aliases")
+    if not isinstance(aliases, list) or not all(isinstance(a, str) for a in aliases):
+        raise HTTPException(400, "aliases must be a list of strings")
+    aliases = list({a.lower(): a for a in (" ".join(a.split()) for a in aliases) if a}.values())
+    if len(aliases) > MAX_ALIASES:
+        raise HTTPException(400, f"at most {MAX_ALIASES} aliases per person")
+    for alias in aliases:
+        if len(alias) > 80 or not search_query.usable_alias(alias):
+            raise HTTPException(400, f"cannot use this alias: {alias[:80]}")
+    person = get_person(person_id)
+    if person is None:
+        raise HTTPException(404, "person not found")
+    if not person["name"]:
+        raise HTTPException(400, "name this person first")
+    set_person_aliases(person_id, aliases)
+    api._invalidate_people_cache()
+    api_common._people_index_cache = None
+    return {"ok": True, "aliases": aliases}
 
 
 @router.post("/api/people/{source_id}/merge")

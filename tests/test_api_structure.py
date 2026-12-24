@@ -121,6 +121,7 @@ EXPECTED_ROUTES = {
     ("POST", "/api/faces/{face_id}/unassign"),
     ("POST", "/api/people/{person_id}/cover"),
     ("POST", "/api/people/{person_id}/name"),
+    ("PUT", "/api/people/{person_id}/aliases"),
     ("POST", "/api/people/{source_id}/merge"),
     ("POST", "/api/people/{target_id}/merge_all"),
     ("POST", "/api/people/{target_id}/merge_all_similar"),

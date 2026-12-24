@@ -77,6 +77,12 @@ This is what makes tagging manageable on a large library: name 3–4 photos of s
 FACE_SIM_THRESHOLD=0.45   # 0.40 = more aggressive, 0.50 = stricter
 ```
 
+## Other names
+
+The tag button on a named person's card stores other names: "Mamie", a nickname, a maiden name, separated by commas. Search then understands "Mamie plage", typing "Mamie" on a face tags the right person, and the People search box finds them.
+
+An alias also settles an ambiguous first name: with three people called Marie, giving one of them the alias "Marie" makes "Marie" alone mean that person. If two people share an alias, search returns the photos of either. Words that would hijack ordinary searches ("les", "2019", "été") are refused. A merge keeps the aliases of both people, and undoing it gives them back.
+
 ## Suggested merges
 
 Above the grid is a "Suggested merges" strip that lists pairs of clusters whose mean face embeddings are highly similar (cosine ≥ 0.40). One click merges them. Useful for cleaning up "Unknown person #7" duplicates created by clustering across batches.
