@@ -6,6 +6,15 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 
 ## Unreleased
 
+## 1.8.0 — 2026-12-24
+
+Highlights: search understands people and dates, the People page suggests who unnamed faces are, and new photos are picked up without listing the whole library.
+
+### Upgrade notes
+
+- Pull both images and restart all three services. New tables are created at startup; there is no new required setting.
+- The bridge now signs in to Proton under its own client name. If Proton refuses the existing session, sign in again: `docker compose exec proton-bridge proton-bridge login`, then `docker compose restart proton-bridge`.
+
 ### Added
 
 - `STATUS_TOKEN` (optional, off by default): a read-only token that lets a monitoring tool read library counts, indexer state and disk usage from `/api/status`. No other route accepts it.
@@ -17,8 +26,9 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 
 ### Changed
 
-- The bridge is built on Proton's SDK `cli/v0.9.0` and identifies itself as `external-drive-proton_faces`, as Proton asks of third-party clients, instead of `cli-drive`. If Proton refuses the existing session, sign in again with `docker compose run --rm proton-bridge login`.
+- The bridge is built on Proton's SDK `cli/v0.9.0` and identifies itself as `external-drive-proton_faces`, as Proton asks of third-party clients, instead of `cli-drive`.
 - Between full scans the indexer asks Proton only for what changed. A new upload costs two requests instead of a listing of the whole library, and deletions and album changes are noticed at the next check instead of the next full scan. The full scan remains, and only it confirms deletions.
+- Search queries are limited to 300 characters.
 
 ## 1.7.1 — 2026-12-21
 
