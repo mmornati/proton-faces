@@ -39,7 +39,8 @@ OUT = ROOT / "website" / "video" / "perf"
 
 # Scene id, shortest length on screen (s), French line, English line.
 # Figures were measured on 21 Dec 2026 from the same Mac and Chrome, against
-# a library of 80,290 photos (Proton Faces on an Intel N100 at home).
+# a library of 80,290 photos (Proton Faces on an Intel N100 at home). Search was
+# timed again on 24 Dec 2026, after the switch to SigLIP 2.
 SCENES = [
     ("intro", 7.0,
      "Quatre-vingt mille photos. Vingt-sept ans de souvenirs, chiffrés de bout en bout sur Proton Drive. "
@@ -65,10 +66,10 @@ SCENES = [
     ("search", 10.0,
      "Chercher « plage ». Proton Drive ne cherche que dans les noms de fichiers, et seulement après une indexation "
      "locale. Proton Faces comprend ce que montre la photo : toutes les plages de vingt ans de vacances, "
-     "en moins d'un dixième de seconde.",
+     "en moins d'une demi-seconde.",
      "Searching for “beach”. Proton Drive only searches file names, and only after indexing everything locally. "
      "Proton Faces understands what is in the picture: every beach from twenty years of holidays, "
-     "in under a tenth of a second."),
+     "in under half a second."),
     ("faces", 10.0,
      "Et surtout, les visages. Cent quarante-quatre mille visages détectés, regroupés en onze mille personnes. "
      "Les treize mille photos d'une même personne s'ouvrent en moins d'une demi-seconde.",
