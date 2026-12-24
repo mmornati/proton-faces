@@ -97,7 +97,10 @@ const M = {
   photos: 80290, years: 27, faces: 144840, people: 11164, albums: 453, person: 13289,
   pdOpen: 3.4, pfOpen: 1.4,          // first thumbnails after a cold page load
   pdJump: [4.2, 7.1], pfJump: 0.35,  // jump far back: until the screen is filled
-  pfSearch: 0.09, pfPerson: 0.4,     // median of 3 runs
+  // "plage" with SigLIP 2, 24 Dec 2026: 0.30 s in the server (median of 9) + about 0.05 s of network
+  // and 0.02 s of page work. It was 0.09 s with CLIP on 21 Dec, before the model switch.
+  pfSearch: 0.4,
+  pfPerson: 0.4,                     // median of 3 runs
 };
 
 /* ------------------------------------------------------------ strings */
@@ -105,7 +108,7 @@ const STR = {
   en: {
     title: "Proton Drive vs Proton Faces", back: "Back to the site", play: "Play", pause: "Pause", full: "Full screen",
     voice: "Voice", subs: "Subtitles",
-    note: "Timed on 21 Dec 2026 in the same Chrome on the same Mac: Proton Drive web next to Proton Faces (Intel N100 at home), on a library of 80,290 photos. Every photo and name is blurred and the address is hidden. Every frame is drawn in JavaScript; the voice is synthesized (Kokoro in English, Chatterbox in French, see the <a href=\"../credits/\">credits</a>). Space: play/pause, arrows: ±5 s. URL parameters: <code>?lang=fr</code>, <code>?t=30</code>, <code>?subs=0</code>.",
+    note: "Timed on 21 Dec 2026 in the same Chrome on the same Mac: Proton Drive web next to Proton Faces (Intel N100 at home), on a library of 80,290 photos. Search was timed again on 24 Dec with SigLIP 2, the current search model: 0.30 s in the server, about 0.4 s with the network. Every photo and name is blurred and the address is hidden. Every frame is drawn in JavaScript; the voice is synthesized (Kokoro in English, Chatterbox in French, see the <a href=\"../credits/\">credits</a>). Space: play/pause, arrows: ±5 s. URL parameters: <code>?lang=fr</code>, <code>?t=30</code>, <code>?subs=0</code>.",
     kicker: "A real library, timed", t1a: "80,290 photos.", t1b: "How fast", t1c: "can you use them?",
     stats: ["27 years", "144,840 faces", "453 albums"],
     pd: "Proton Drive · web", pf: "Proton Faces · at home",
@@ -120,16 +123,16 @@ const STR = {
     pdFaces: "Proton Drive", pdFacesNote: "No face recognition. “Selfies” and “Portraits” come from camera metadata.",
     hAlbums: "Everything else is there too", chips: ["453 Proton albums", "Places", "Duplicates", "On this day", "Search by example"],
     hScore: "In short",
-    rows: [["Open the library", "3.4 s", "1.4 s"], ["Jump far back", "4–7 s", "0.35 s"], ["Search “beach”", "file names", "0.09 s"],
+    rows: [["Open the library", "3.4 s", "1.4 s"], ["Jump far back", "4–7 s", "0.35 s"], ["Search “beach”", "file names", "0.4 s"],
            ["Faces", "—", "144,840"], ["People", "—", "11,164"]],
     colTask: "Task", end: "Self-hosted · open source · your photos stay encrypted on Proton",
-    disclaimer: "Times measured on 21 Dec 2026 over a home connection; they depend on the network and the machine.",
+    disclaimer: "Times measured on 21 Dec 2026 (search: 24 Dec) over a home connection; they depend on the network and the machine.",
     timer: "s", waiting: "decrypting…", na: "not available",
   },
   fr: {
     title: "Proton Drive face à Proton Faces", back: "Retour au site", play: "Lecture", pause: "Pause", full: "Plein écran",
     voice: "Voix", subs: "Sous-titres",
-    note: "Mesuré le 21/12/2026 dans le même Chrome, sur le même Mac : Proton Drive web à côté de Proton Faces (Intel N100 à la maison), sur une bibliothèque de 80 290 photos. Chaque photo et chaque nom est flouté, l'adresse est masquée. Chaque image est dessinée en JavaScript ; la voix est synthétisée (Kokoro en anglais, Chatterbox en français, voir les <a href=\"../credits/\">crédits</a>). Espace : lecture/pause, flèches : ±5 s. Paramètres d'URL : <code>?lang=en</code>, <code>?t=30</code>, <code>?subs=0</code>.",
+    note: "Mesuré le 21/12/2026 dans le même Chrome, sur le même Mac : Proton Drive web à côté de Proton Faces (Intel N100 à la maison), sur une bibliothèque de 80 290 photos. La recherche a été rechronométrée le 24/12 avec SigLIP 2, le modèle de recherche actuel : 0,30 s dans le serveur, environ 0,4 s avec le réseau. Chaque photo et chaque nom est flouté, l'adresse est masquée. Chaque image est dessinée en JavaScript ; la voix est synthétisée (Kokoro en anglais, Chatterbox en français, voir les <a href=\"../credits/\">crédits</a>). Espace : lecture/pause, flèches : ±5 s. Paramètres d'URL : <code>?lang=en</code>, <code>?t=30</code>, <code>?subs=0</code>.",
     kicker: "Une vraie bibliothèque, chronométrée", t1a: "80 290 photos.", t1b: "À quelle vitesse", t1c: "s'en sert-on ?",
     stats: ["27 ans", "144 840 visages", "453 albums"],
     pd: "Proton Drive · web", pf: "Proton Faces · à la maison",
@@ -144,10 +147,10 @@ const STR = {
     pdFaces: "Proton Drive", pdFacesNote: "Pas de reconnaissance faciale. « Selfies » et « Portraits » viennent des métadonnées de l'appareil.",
     hAlbums: "Tout le reste est là aussi", chips: ["453 albums Proton", "Lieux", "Doublons", "Ce jour-là", "Recherche par l'exemple"],
     hScore: "En résumé",
-    rows: [["Ouvrir la bibliothèque", "3,4 s", "1,4 s"], ["Remonter loin", "4–7 s", "0,35 s"], ["Chercher « plage »", "noms de fichiers", "0,09 s"],
+    rows: [["Ouvrir la bibliothèque", "3,4 s", "1,4 s"], ["Remonter loin", "4–7 s", "0,35 s"], ["Chercher « plage »", "noms de fichiers", "0,4 s"],
            ["Visages", "—", "144 840"], ["Personnes", "—", "11 164"]],
     colTask: "Tâche", end: "Auto-hébergé · open source · vos photos restent chiffrées sur Proton",
-    disclaimer: "Temps mesurés le 21/12/2026 sur une connexion domestique ; ils varient selon le réseau et la machine.",
+    disclaimer: "Temps mesurés le 21/12/2026 (recherche : 24/12) sur une connexion domestique ; ils varient selon le réseau et la machine.",
     timer: "s", waiting: "déchiffrement…", na: "indisponible",
   },
 };
@@ -463,7 +466,7 @@ function sSearch(t, d) {
   rect(LX, sy, WW, 50, "rgba(10,10,10,0.88)", kp); strokeRect(LX, sy, WW, 50, C.proton, 1.5, kp);
   ctx.save(); ctx.globalAlpha = kp; icon("cross", LX + 14, sy + 13, 24, C.proton, 2); ctx.restore();
   text(S.pdSearchNote, LX + 50, sy + 32, { size: 17, weight: 600, alpha: kp, color: C.glass });
-  if (t >= enter) stopwatch(t, enter, M.pfSearch, RX, sy, C.lock);
+  if (t >= enter) stopwatch(t, enter, M.pfSearch, RX, sy, C.lock, { label: `${num(M.pfSearch)} ${S.timer}` });
   const kf = outExpo(seg(t, enter + 0.6, enter + 1.2));
   text(S.pfSearchNote, RX + 208, sy + 32, { size: 17, weight: 600, alpha: kf });
 }
