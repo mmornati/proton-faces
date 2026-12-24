@@ -49,10 +49,16 @@
     // Filters panel
     "photos with all of them": "photos où ils sont tous", "Add a person…": "Ajouter une personne…",
     "Place": "Lieu", "City or country": "Ville ou pays", "Tag": "Étiquette", "Any": "Toutes",
+    "Type": "Type", "All types": "Tous les types", "Saved searches": "Recherches enregistrées", "Save search": "Enregistrer la recherche",
+    "Delete saved search": "Supprimer la recherche enregistrée", "Name this search:": "Nom de cette recherche :",
+    "Search saved. Find it under Filters.": "Recherche enregistrée. Retrouvez-la dans Filtres.",
+    "Proton favorites": "Favoris Proton", "Screenshots": "Captures d'écran", "Selfies": "Selfies", "Portraits": "Portraits",
+    "Bursts": "Rafales", "Panoramas": "Panoramas", "Motion photos": "Photos animées",
     "From": "Du", "To": "Au", "Favorites only": "Favoris uniquement", "Apply": "Appliquer",
     "Clear": "Effacer", "Clear all": "Tout effacer",
     "Sort": "Trier", "Best match": "Pertinence", "Newest first": "Plus récentes d'abord",
-    "Oldest first": "Plus anciennes d'abord", "Search everywhere": "Chercher partout",
+    "Oldest first": "Plus anciennes d'abord", "Search everywhere": "Chercher partout", "Date": "Date", "Search everyone": "Chercher tout le monde",
+    "Search all dates": "Chercher à toutes les dates",
 
     // Login
     "Sign in to proton-faces": "Connexion à proton-faces", "checking bridge…": "vérification du bridge…",
@@ -118,6 +124,8 @@
 
     // People
     "Search name…": "Rechercher un nom…", "Show small clusters": "Afficher les petits groupes",
+    "Who is this?": "Qui est-ce ?", "Yes, it's them": "Oui, c'est bien cette personne",
+    "None of them": "Aucun", "Click a face to leave it out. Merges can be undone below.": "Cliquez sur un visage pour l'écarter. Les fusions s'annulent plus bas.",
     "Suggested merges": "Fusions suggérées", "Recent merges": "Fusions récentes",
     "Expand to check for suggested merges.": "Dépliez pour voir les fusions suggérées.",
     "Loading suggested merges…": "Chargement des fusions suggérées…",
@@ -269,6 +277,7 @@
     [/^(\d+) \/ keep (\d+)$/, (m) => `${m[1]} / ${m[2]} gardées`],
     [/^Downloading the first (\d+) photos$/, (m) => `Téléchargement des ${m[1]} premières photos`],
     [/^Merge undone · (\d+) (?:person|people) restored$/, (m) => `Fusion annulée · ${m[1]} ${s(m[1], "personne restaurée", "personnes restaurées")}`],
+    [/^(\d+) groups named$/, (m) => `${m[1]} groupes nommés`],
     [/^Merged into ([\s\S]+)\. Auto-tagged (\d+) faces\.$/, (m) => `Fusionnée avec ${m[1].replace(/^person (\d+)$/, "la personne $1")}. ${m[2]} visages étiquetés automatiquement.`],
     [/^Merged (\d+) people into "([\s\S]*)"\. Auto-tagged (\d+) faces\.$/, (m) => `${m[1]} personnes fusionnées avec « ${m[2]} ». ${m[3]} visages étiquetés automatiquement.`],
     [/^Merged into existing "([\s\S]*)" \(auto-tagged (\d+)\)\.$/, (m) => `Fusionnée avec « ${m[1]} » existante (${m[2]} étiquetés automatiquement).`],

@@ -2220,6 +2220,33 @@ class TestBinaryEndpointAuth:
         assert body2["total"] == 5
         assert len(body2["people"]) == 2
 
+    def test_name_suggestions_confirm_and_reject(self, client, password_hash):
+        _seed_user(password_hash=password_hash)
+        pids = []
+        for i, name in enumerate(["Alice", None, None]):
+            _seed_done_photo(f"p{i}")
+            f = _seed_face(f"p{i}", emb=_emb(10))
+            pids.append(store.create_person(name=name, cover_uid=f"p{i}", cover_face_id=f))
+            store.assign_face_person(f, pids[-1])
+        alice, yes, no = pids
+        headers = _bearer(client)
+
+        def clusters():
+            body = client.get("/api/people/name-suggestions", headers=headers).json()
+            return sorted(c["person_id"] for p in body["people"] for c in p["clusters"]), body["clusters"]
+
+        assert clusters() == ([yes, no], 2)
+        bad = client.post(f"/api/people/{alice}/reject", json={"source_ids": ["x"]}, headers=headers)
+        assert bad.status_code == 400
+        assert client.post("/api/people/9999/reject", json={"source_ids": [no]}, headers=headers).status_code == 404
+        r = client.post(f"/api/people/{alice}/reject", json={"source_ids": [no, 9999]}, headers=headers)
+        assert r.json()["rejected"] == 1
+        assert clusters() == ([yes], 1)
+        merged = client.post(f"/api/people/{alice}/merge_all", json={"source_ids": [yes]}, headers=headers).json()
+        assert merged["merged_count"] == 1
+        assert clusters() == ([], 0)
+        assert client.get("/api/people/name-suggestions").status_code == 401
+
     def test_suggested_merges_cached(self, client, password_hash, monkeypatch):
         _seed_user(password_hash=password_hash)
         _seed_done_photo("p1")
@@ -3706,6 +3733,49 @@ class TestSearchModelSwitch:
         assert idx["model"] == "clip" and idx["serving"] == "clip"
 
 
+class TestSavedSearches:
+    def test_save_replace_list_delete(self, client, password_hash):
+        _seed_user(password_hash=password_hash)
+        headers = _bearer(client)
+        pid = store.create_person("Anna", None)
+
+        def save(name, query):
+            return client.post("/api/searches", json={"name": name, "query": query}, headers=headers)
+
+        assert save("Plage", {"q": "plage", "people": [pid, 999], "junk": "x"}).status_code == 200
+        sid = save("Plage", {"q": "plage 2022", "people": [pid, 999]}).json()["id"]
+        [saved] = client.get("/api/searches", headers=headers).json()["searches"]
+        assert saved == {"id": sid, "name": "Plage", "query": {
+            "q": "plage 2022", "place": "", "tag": "", "kind": "", "from": "", "to": "", "fav": False,
+            "people": [{"id": pid, "name": "Anna"}, {"id": 999, "name": None}]}}
+        assert client.delete(f"/api/searches/{sid}", headers=headers).json() == {"ok": True}
+        assert client.delete(f"/api/searches/{sid}", headers=headers).status_code == 404
+
+    @pytest.mark.parametrize("body", [
+        {}, {"name": " ", "query": {"q": "x"}}, {"name": "a" * 81, "query": {"q": "x"}}, {"name": "a", "query": {}},
+        {"name": "a", "query": {"q": 3}}, {"name": "a", "query": {"q": "x" * 301}},
+        {"name": "a", "query": {"people": ["1"]}},
+    ])
+    def test_rejects_bad_input(self, client, password_hash, body):
+        _seed_user(password_hash=password_hash)
+        assert client.post("/api/searches", json=body, headers=_bearer(client)).status_code == 400
+
+    def test_private_to_each_user_and_capped(self, client, password_hash, monkeypatch):
+        import api_routes_search
+        _seed_user(password_hash=password_hash)
+        store.create_user("other", password_hash, "read")
+        other = next(u["id"] for u in store.list_users() if u["username"] == "other")
+        sid = store.save_search(other, "Secret", {"people": []})
+        headers = _bearer(client)
+        assert client.get("/api/searches", headers=headers).json() == {"searches": []}
+        assert client.delete(f"/api/searches/{sid}", headers=headers).status_code == 404
+        monkeypatch.setattr(api_routes_search, "SAVED_SEARCHES_MAX", 1)
+        codes = [client.post("/api/searches", json={"name": n, "query": {"q": "x"}}, headers=headers).status_code
+                 for n in ("a", "b", "a")]
+        assert codes == [200, 409, 200]
+        assert client.get("/api/searches").status_code == 401
+
+
 class TestSearchPlacesAndSort:
     def _seed(self, monkeypatch, password_hash):
         _seed_user(password_hash=password_hash)
@@ -3720,6 +3790,11 @@ class TestSearchPlacesAndSort:
         seen = []
         monkeypatch.setattr(api, "embed_text", lambda text, *_a: seen.append(text) or _emb(5))
         return seen
+
+    def test_overlong_query_is_refused(self, client, password_hash):
+        _seed_user(password_hash=password_hash)
+        r = client.get("/api/search", params={"q": "en " * 101}, headers=_bearer(client))
+        assert r.status_code == 422
 
     def test_city_in_query_filters_and_rest_ranks(self, client, monkeypatch, password_hash):
         seen = self._seed(monkeypatch, password_hash)
@@ -3736,6 +3811,41 @@ class TestSearchPlacesAndSort:
         assert seen == ["maison willems"]
         assert "interpreted" not in r.json()
         assert "elsewhere" in [p["uid"] for p in r.json()["results"]]
+
+    def test_people_and_dates_in_query(self, client, monkeypatch, password_hash):
+        seen = self._seed(monkeypatch, password_hash)
+        pid = store.create_person("Anna Rossi", None)
+        for uid in ("w_old", "w_new", "elsewhere"):
+            store.assign_face_person(_seed_face(uid), pid)
+        headers = _bearer(client)
+
+        def search(**params):
+            body = client.get("/api/search", params=params, headers=headers).json()
+            return [p["uid"] for p in body["results"]], body.get("interpreted")
+
+        assert search(q="anna maison") == (["w_old", "elsewhere", "w_new"],
+                                           {"place": None, "query": "maison", "people": ["Anna Rossi"]})
+        assert search(q="Anna à Willems") == (["w_new", "w_old"],
+                                              {"place": "Willems", "query": "", "people": ["Anna Rossi"]})
+        assert search(q="anna 01/01/1970", sort="date_asc")[0] == ["w_old", "w_new", "elsewhere"]
+        assert search(q="anna 01/01/1970", tz_offset=60)[0] == ["elsewhere"]
+        assert search(q="maison 1980") == ([], {"place": None, "query": "maison", "dates": "1980"})
+        assert seen == ["maison", "maison"]
+        assert "elsewhere" in search(q="maison 1980", detect_dates="false")[0]
+        assert search(q="anna", detect_people="false")[1] is None
+        assert seen[-2:] == ["maison 1980", "anna"]
+
+    def test_kind_filter(self, client, monkeypatch, password_hash):
+        self._seed(monkeypatch, password_hash)
+        assert store.set_photo_kinds({"w_old": ["Selfies"], "w_far": ["Selfies", "Portraits"], "gone": ["Raw"]}) == 2
+        headers = _bearer(client)
+        assert client.get("/api/kinds").status_code == 401
+        kinds = client.get("/api/kinds", headers=headers).json()["kinds"]
+        assert kinds == [{"name": "Selfies", "count": 2}, {"name": "Portraits", "count": 1}]
+        r = client.get("/api/photos", params={"kind": "Selfies"}, headers=headers)
+        assert [p["uid"] for p in r.json()["photos"]] == ["w_far", "w_old"]
+        r = client.get("/api/search", params={"q": "maison", "kind": "Portraits"}, headers=headers)
+        assert [p["uid"] for p in r.json()["results"]] == ["w_far"]
 
     def test_explicit_place_filter_wins(self, client, monkeypatch, password_hash):
         seen = self._seed(monkeypatch, password_hash)

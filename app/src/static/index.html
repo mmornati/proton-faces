@@ -87,7 +87,7 @@
 <header id="topbar">
   <h2 id="viewtitle">Photos</h2>
   <div id="searchbar">
-    <input id="q" placeholder="Search: &quot;dog&quot;, &quot;car&quot;, &quot;Lille&quot;, &quot;beach&quot;...">
+    <input id="q" maxlength="300" placeholder="Search: &quot;dog&quot;, &quot;car&quot;, &quot;Lille&quot;, &quot;beach&quot;...">
     <button id="btn-search">Search</button>
     <button id="btn-filter" class="secondary iconbtn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="Filters" title="Filter by people, place, tag and dates"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8.5V19l-4 2v-7.5z"/></svg><span class="lbl">Filters</span><span id="filtercount" hidden></span></button>
     <button id="btn-face" class="secondary" title="Find photos of a person from a photo on your computer">Search by example</button>
@@ -103,6 +103,7 @@
   </div>
 </header>
 <div id="filterpanel" role="dialog" aria-label="Filters" hidden>
+  <div class="frow" id="f-saved-row" hidden><span class="flabel">Saved searches</span><div id="f-saved" class="fchips"></div></div>
   <div class="frow">
     <label for="f-person">People <span class="fhint">photos with all of them</span></label>
     <div id="f-people" class="fchips"></div>
@@ -111,6 +112,7 @@
   </div>
   <div class="frow"><label for="f-place">Place</label><input id="f-place" type="text" placeholder="City or country"></div>
   <div class="frow"><label for="f-tag">Tag</label><select id="f-tag"><option value="">Any</option></select></div>
+  <div class="frow" id="f-kind-row" hidden><label for="f-kind">Type</label><select id="f-kind"><option value="">All types</option></select></div>
   <div class="frow fdates">
     <div><label for="f-from">From</label><input id="f-from" type="month"></div>
     <div><label for="f-to">To</label><input id="f-to" type="month"></div>
@@ -130,6 +132,7 @@
       <option value="date_desc">Newest first</option>
       <option value="date_asc">Oldest first</option>
     </select>
+    <button type="button" class="secondary small" id="s-save">Save search</button>
   </div>
   <div id="filterchips" hidden></div>
   <div id="counts"></div>

@@ -18,6 +18,11 @@
  */
 export const STALE_WORK_FILE_GLOB = /^[A-Za-z0-9_=~-]+-[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}\.full$/;
 
+/** Names of the SDK's numeric photo tags. */
+export function tagNames(tags: Array<number> | undefined): string[] {
+    return tags?.map((t) => PHOTO_TAGS[t] ?? String(t)) ?? [];
+}
+
 /** Tags Proton attaches to photos; map the numeric tag id to a human name. */
 export const PHOTO_TAGS = ['Favorites', 'Screenshots', 'Videos', 'LivePhotos', 'MotionPhotos', 'Selfies', 'Portraits', 'Bursts', 'Panoramas', 'Raw'];
 
@@ -57,7 +62,7 @@ export function nodeToJson(node: PhotoNodeLike): Record<string, unknown> {
         size: node.activeRevision?.claimedSize ?? node.activeRevision?.storageSize ?? null,
         creationTime: node.creationTime ? node.creationTime.toISOString() : null,
         modificationTime: node.modificationTime ? node.modificationTime.toISOString() : null,
-        tags: node.photo?.tags?.map((t) => PHOTO_TAGS[t] ?? String(t)) ?? [],
+        tags: tagNames(node.photo?.tags),
         mainPhotoNodeUid: node.photo?.mainPhotoNodeUid ?? null,
         relatedPhotoNodeUids: node.photo?.relatedPhotoNodeUids ?? [],
     };
@@ -303,4 +308,55 @@ export function headResponseHeaders(
  */
 export function exceedsVideoTempCap(size: number | null, capBytes: number): boolean {
     return capBytes > 0 && size !== null && size > capBytes;
+}
+
+/**
+ * `x-pm-appversion` sent with every Proton request. Proton's SDK guidelines
+ * reserve `cli-drive@…` for its own CLI: a third-party client must identify
+ * itself as `external-drive-{name}@{semver}-{channel}` or risk being blocked.
+ * The SDK derives the sign-in client id from the same prefix.
+ */
+export const BRIDGE_APP_VERSION = 'external-drive-proton_faces@1.8.0-stable';
+
+/** Minimal shape of an SDK DriveEvent — enough for `summarizeEvents`. */
+export interface DriveEventLike {
+    type: string;
+    eventId: string;
+    nodeUid?: string;
+    isTrashed?: boolean;
+}
+
+export interface EventSummary {
+    /** Cursor to pass as `since` next time. */
+    eventId: string | null;
+    /** The changes cannot be listed (cursor too old): run a full scan. */
+    refresh: boolean;
+    changed: string[];
+    removed: string[];
+}
+
+/** Fold a run of volume events into the last known state of each node. */
+export function summarizeEvents(events: DriveEventLike[], since: string | null): EventSummary {
+    let eventId = since;
+    let refresh = false;
+    const last = new Map<string, 'changed' | 'removed'>();
+    for (const event of events) {
+        if (event.type === 'tree_remove') {
+            refresh = true;
+            continue; // its event id is the literal 'none', not a cursor
+        }
+        eventId = event.eventId;
+        if (event.type === 'tree_refresh') {
+            refresh = true;
+        } else if (event.nodeUid) {
+            last.set(event.nodeUid, event.type === 'node_deleted' || event.isTrashed ? 'removed' : 'changed');
+        }
+    }
+    const pick = (state: string) => [...last].filter(([, s]) => s === state).map(([uid]) => uid);
+    return { eventId, refresh, changed: pick('changed'), removed: pick('removed') };
+}
+
+/** Event cursors are opaque base64-ish ids; reject anything else before it reaches a URL. */
+export function isValidEventId(value: string): boolean {
+    return /^[A-Za-z0-9_=-]{1,256}$/.test(value);
 }

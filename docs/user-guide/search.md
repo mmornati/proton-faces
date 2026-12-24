@@ -35,6 +35,29 @@ Switching does not stop search. The indexer's `clip-backfill` thread re-embeds e
 
 CLIP knows what a house looks like, not which house is yours, so a query that names a city your photos were taken in is split: the city becomes a place filter (shown as a **Place** chip above the results) and CLIP ranks the photos there by the rest of the query. Cities match on whole words, ignoring case, accents and hyphens; a preposition just before the city ("à", "in", "near"…) is dropped. Click the chip's × to search the whole library with the full query instead. An explicit place in **Filters** turns the detection off.
 
+### People and dates in the query
+
+Named people and dates are read the same way, in French and English, each shown as a chip you can remove:
+
+| Query | Meaning |
+|---|---|
+| `anna plage` | "plage" among the photos of Anna |
+| `Anna et Léo à Lille` | Photos with both of them, taken in Lille |
+| `gâteau août 2021`, `beach last summer` | The words, within these dates |
+| `14/07/2019`, `2018-2020`, `il y a 3 ans`, `last month` | Dates alone list the photos, newest first |
+
+- A first name works when only one named person has it; otherwise type the full name. First names that are also everyday words (Pierre, Rose, Marine, Grace…) need a capital letter.
+- A month or a season is a date only with a year or "dernier" / "last". "Jardin en été" still goes to the search model, which knows what summer looks like. Winter 2021 runs from December 2021 to February 2022.
+- "Il y a 3 ans" means that whole calendar year, "last week" the previous Monday to Sunday.
+
+### Type filter
+
+**Filters → Type** lists the categories Proton computes on upload: selfies, screenshots, portraits, panoramas, bursts, Live Photos, RAW… They arrive with the regular full scan, with nothing to download again. The list only shows categories your library contains.
+
+### Saved searches
+
+**Save search** keeps the text and the filters under a name. Saved searches are private to each user and open from the top of the **Filters** panel. They store the question, not the results: "Anna, last summer" moves with the years.
+
 ### Sort order
 
 The **Sort** menu above the results switches between **Best match** (CLIP similarity) and **Newest first** / **Oldest first**. The date orders take the 300 best matches and sort them by date, so they show the relevant photos chronologically instead of the whole library.

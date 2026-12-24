@@ -22,6 +22,8 @@
  *   POST /nodes                   →  body {"uids": [...]} → array of photo nodes
  *                                     for the requested uids (used by the
  *                                     indexer's reclaim path)
+ *   GET  /events?since=<id>      →  {eventId, refresh, changed: [uid], removed: [uid]} since that
+ *                                     cursor; without `since`, just the current cursor
  *   GET  /albums                 →  array of {uid, name}
  *   POST /thumbnails             →  body {"uids": [...]} → downloads Type1 (512px) thumbnails
  *                                   into DATA_DIR/work/<uid>.webp, returns results
@@ -38,7 +40,7 @@ import { mkdir, open, readdir, rename, stat, unlink, writeFile } from 'node:fs/p
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { createRateLimiter, extractRetryAfter, noteRetryAfterIfPresent, RateLimitQueueFullError, type TokenBucket, upstreamUnavailableRetryAfter } from './rateLimit';
-import { CACHE_FILE_GLOB, classifyMediaType, clearCacheFiles, exceedsVideoTempCap, headResponseHeaders, isValidUid, MAX_UID_BATCH, nodeToJson, parseJsonBody, parseRange, sanitizedErrorBody, STALE_WORK_FILE_GLOB, sweepStaleWorkFiles, withTimeoutSignal } from './helpers';
+import { BRIDGE_APP_VERSION, CACHE_FILE_GLOB, classifyMediaType, clearCacheFiles, type DriveEventLike, exceedsVideoTempCap, headResponseHeaders, isValidEventId, isValidUid, MAX_UID_BATCH, nodeToJson, parseJsonBody, parseRange, sanitizedErrorBody, STALE_WORK_FILE_GLOB, summarizeEvents, sweepStaleWorkFiles, tagNames, withTimeoutSignal } from './helpers';
 
 const PORT = Number(process.env.PORT ?? 8090);
 const BRIDGE_HOST = process.env.BRIDGE_HOST ?? '0.0.0.0';
@@ -217,7 +219,7 @@ async function fetchTimeline(ctx: Awaited<ReturnType<typeof init>>, limiter: Tok
                         break;
                     }
                     if (idsOnly) {
-                        send(JSON.stringify({ uid: item.nodeUid, captureTime: item.captureTime.toISOString() }));
+                        send(JSON.stringify({ uid: item.nodeUid, captureTime: item.captureTime.toISOString(), tags: tagNames(item.tags) }));
                     } else {
                         uids.push(item.nodeUid);
                     }
@@ -303,6 +305,33 @@ async function fetchNodes(ctx: Awaited<ReturnType<typeof init>>, limiter: TokenB
     });
 
     return new Response(stream, { headers: { 'Content-Type': 'application/x-ndjson' } });
+}
+
+let photosScopeId: string | null = null;
+
+/**
+ * Changes in the photos volume since the caller's cursor. One upstream request
+ * when nothing happened, against ~160 to list an 80k timeline. The SDK also
+ * refreshes its own node cache from these events.
+ */
+async function handleEvents(ctx: Awaited<ReturnType<typeof init>>, url: URL, request: Request, limiter: TokenBucket): Promise<Response> {
+    const since = url.searchParams.get('since') || null;
+    if (since !== null && !isValidEventId(since)) {
+        return Response.json({ ok: false, error: 'invalid since' }, { status: 400 });
+    }
+    await limiter.acquire();
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(ALBUMS_TIMEOUT_MS)]);
+    try {
+        photosScopeId ??= (await ctx.photosSdk.getMyPhotosRootFolder()).treeEventScopeId;
+        const events: DriveEventLike[] = [];
+        for await (const event of ctx.photosSdk.iterateEvents(photosScopeId, since ?? undefined, signal)) {
+            events.push(event as DriveEventLike);
+        }
+        return Response.json(summarizeEvents(events, since));
+    } catch (error) {
+        noteRetryAfterIfPresent(limiter, error);
+        throw error;
+    }
 }
 
 async function fetchAlbums(ctx: Awaited<ReturnType<typeof init>>, limiter: TokenBucket, request: Request): Promise<Response> {
@@ -561,7 +590,7 @@ async function streamFullPhoto(ctx: Awaited<ReturnType<typeof init>>, limiter: T
 
     try {
         // The SDK FileDownloader has no downloadToPath() method at this SDK pin
-        // (cli/v0.8.0). Mirror the CLI's own downloadToPath helper (see
+        // (cli/v0.9.0). Mirror the CLI's own downloadToPath helper (see
         // cli/src/commands/fileSystem/downloadOperations.ts): wrap Bun's file
         // writer as a WritableStream and stream into it via downloadToStream().
         // Beyond API compat this matters for queue health — the SDK
@@ -755,19 +784,37 @@ async function shutdown(signal: string): Promise<void> {
     process.exit(0);
 }
 
+/**
+ * `proton-bridge login`: browser sign-in that writes the session to the
+ * configured credential store. Signing in from the bridge itself ties the
+ * session to our own client identity instead of the official CLI's.
+ */
+async function login(ctx: Awaited<ReturnType<typeof init>>): Promise<void> {
+    console.log('This is a third-party application not officially supported by Proton.');
+    await ctx.auth.authViaWeb((signInUrl) => {
+        console.log(`Open this address in a browser and sign in to Proton (valid for 10 minutes):\n\n${signInUrl}\n`);
+    });
+    console.log('Signed in; session saved.');
+    process.exit(0);
+}
+
 async function main(): Promise<void> {
     const ctx = await init({
         clientUidPrefix: 'sdk-js-cli',
-        appVersion: 'cli-drive@0.8.0',
-        sdkVersion: 'js@0.21.0',
+        appVersion: BRIDGE_APP_VERSION,
+        sdkVersion: 'js@0.22.2',
         enablePersistedEvents: false,
         enableConsoleLog: BRIDGE_SDK_LOGS,
         enableMetrics: false,
         flags: {
-            DriveCryptoEncryptBlocksWithPgpAead: true,
             DriveSmallFileUpload: true,
         },
     });
+
+    if (process.argv[2] === 'login') {
+        await login(ctx);
+        return;
+    }
 
     console.log(`[bridge] init complete; session logged in: ${ctx.auth.isLoggedIn()}`);
 
@@ -908,6 +955,9 @@ async function main(): Promise<void> {
                         return Response.json({ ok: false, error: 'invalid JSON body' }, { status: 400 });
                     }
                     return await fetchNodes(ctx, limiter, body, request);
+                }
+                if (url.pathname === '/events' && request.method === 'GET') {
+                    return await handleEvents(ctx, url, request, limiter);
                 }
                 if (url.pathname === '/albums') {
                     if (request.method !== 'GET') {

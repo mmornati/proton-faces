@@ -12,7 +12,7 @@ Proton Faces is **privacy-first by design**: no telemetry, no cloud APIs, and th
 | `DATA_DIR/_backups/` | `index-<UTC-stamp>.sqlite3` snapshots | Same as the live DB. |
 | `DATA_DIR/gps_sha1_cache.json` | `sha1 → (lat, lng)` map | Low. |
 | `DATA_DIR/admin_config.json` | Auto-backup schedule | None. |
-| `DATA_DIR/models/` | InsightFace buffalo_l + CLIP ViT-B/32 | None. Public ML model weights. |
+| `DATA_DIR/models/` | InsightFace buffalo_l + CLIP ViT-B/32 + SigLIP 2 | None. Public ML model weights. InsightFace licenses `buffalo_l` for non-commercial research purposes only. |
 | `credentials/auth-session.json` | Your Proton session | **High.** Treat like a password. |
 
 Nothing else is written to disk. No temporary caches, no logs of photo content, no analytics files.

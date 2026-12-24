@@ -5,14 +5,16 @@ from ``api.py`` (tests call them as ``api.api_search(...)`` etc.).
 """
 from __future__ import annotations
 
+import datetime as dt
 import io
 import logging
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, UploadFile
 
 import api  # noqa: E402  (intentional: see api_common docstring)
+import store
 import telemetry
-from auth import CurrentUser, require_user
+from auth import CurrentUser, require_role, require_user
 
 log = logging.getLogger("api")
 
@@ -20,16 +22,20 @@ router = APIRouter()
 
 
 @router.get("/api/search")
-def api_search(q: str, limit: int = 60, offset: int = 0,
+def api_search(q: str = Query(..., max_length=300), limit: int = 60, offset: int = 0,
                 person: list[int] | None = Query(None), place: str | None = None,
                 tag: str | None = None, date_from: int | None = None, date_to: int | None = None,
                 only_favorites: bool = False, sort: str = "relevance", detect_place: bool = True,
+                detect_people: bool = True, detect_dates: bool = True, tz_offset: int = 0,
+                kind: str | None = None,
                 user: CurrentUser = Depends(require_user)):
     """Semantic text search over photo captions, optionally within filters.
 
     A city of the library named in ``q`` ("maison willems") restricts the search to
     the photos taken there and the rest of ``q`` ranks them (``detect_place=false``
-    turns this off; an explicit ``place`` filter wins). ``sort`` is ``relevance``,
+    turns this off; an explicit ``place`` filter wins). Named people ("anna plage") and
+    dates ("plage été 2022") are read the same way, with ``detect_people`` and
+    ``detect_dates``; ``tz_offset`` is the browser's ``getTimezoneOffset()``. ``sort`` is ``relevance``,
     ``date_desc`` or ``date_asc``: the date orders sort the best matches by date.
     """
     import search_query
@@ -39,15 +45,29 @@ def api_search(q: str, limit: int = 60, offset: int = 0,
         raise HTTPException(400, "q required")
     if sort not in api.SEARCH_SORTS:
         raise HTTPException(400, f"sort must be one of {', '.join(api.SEARCH_SORTS)}")
-    parsed = search_query.ParsedQuery(text=q)
-    if detect_place and not place:
-        parsed = search_query.parse(q, api._city_index())
-    filters = api._photo_filters(person, place, tag, date_from, date_to, only_favorites, user.id)
-    interpreted = {"place": parsed.city, "query": parsed.text} if parsed.city else None
-    if parsed.city and not parsed.text:
-        rows = api.photos_in_places(parsed.places, limit=api._clamp_search_limit(limit),
-                                    offset=api._clamp_offset(offset), oldest_first=(sort == "date_asc"),
-                                    **filters)
+    tz_offset = max(-840, min(840, tz_offset))
+    local_now = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=tz_offset)
+    parsed = search_query.parse(
+        q,
+        api._city_index() if detect_place and not place else {},
+        api._people_index() if detect_people and not person else {},
+        local_now.date() if detect_dates and date_from is None and date_to is None else None,
+    )
+    if parsed.dates:
+        date_from, date_to = parsed.dates.timestamps(tz_offset)
+    filters = api._photo_filters(person, place, tag, date_from, date_to, only_favorites, user.id, kind=kind)
+    filters["person_groups"] = [ids for _name, ids in parsed.people]
+    interpreted = None
+    if parsed.city or parsed.people or parsed.dates:
+        interpreted = {"place": parsed.city, "query": parsed.text}
+        if parsed.people:
+            interpreted["people"] = [name for name, _ids in parsed.people]
+        if parsed.dates:
+            interpreted["dates"] = parsed.dates.label
+    if interpreted and not parsed.text:
+        page = {"limit": api._clamp_search_limit(limit), "offset": api._clamp_offset(offset),
+                "oldest_first": sort == "date_asc", **filters}
+        rows = api.photos_in_places(parsed.places, **page) if parsed.city else api.filtered_photos(**page)
         out = api._search_results([(r["uid"], None, r) for r in rows], user.id)
         out["interpreted"] = interpreted
         return out
@@ -61,13 +81,62 @@ def api_search(q: str, limit: int = 60, offset: int = 0,
     allowed = None
     if parsed.city:
         allowed = api.photo_uids_in_places(parsed.places, **filters)
-    elif person or place or tag or date_from is not None or date_to is not None or only_favorites:
+    elif (person or parsed.people or place or tag or kind or only_favorites
+          or date_from is not None or date_to is not None):
         allowed = api.filtered_photo_uids(**filters)
     with telemetry.search_timer("text", "match"):
         out = api._semantic_search(vec, limit, user.id, offset, allowed, sort, model)
     if interpreted:
         out["interpreted"] = interpreted
     return out
+
+
+SAVED_SEARCHES_MAX = 100
+_SAVED_TEXT_FIELDS = ("q", "place", "tag", "kind", "from", "to")
+
+
+@router.get("/api/searches")
+def api_saved_searches(user: CurrentUser = Depends(require_user)):
+    """The user's saved searches."""
+    searches = store.saved_searches(user.id)
+    names = {p["id"]: p["name"] for p in store.people_by_ids([i for s in searches for i in s["query"]["people"]])}
+    for s in searches:
+        s["query"]["people"] = [{"id": i, "name": names.get(i)} for i in s["query"]["people"]]
+    return {"searches": searches}
+
+
+@router.post("/api/searches")
+def api_save_search(body: dict = Body(...), user: CurrentUser = Depends(require_role("write"))):
+    """Save a search (text and filters) under a name; the same name replaces it."""
+    name, query = body.get("name"), body.get("query")
+    if not isinstance(name, str) or not name.strip() or len(name) > 80:
+        raise HTTPException(400, "name required (80 characters at most)")
+    if not isinstance(query, dict):
+        raise HTTPException(400, "query required")
+    clean: dict = {}
+    for field in _SAVED_TEXT_FIELDS:
+        value = query.get(field) or ""
+        if not isinstance(value, str) or len(value) > 300:
+            raise HTTPException(400, f"invalid {field}")
+        clean[field] = value
+    people = query.get("people") or []
+    if not isinstance(people, list) or not all(type(p) is int for p in people):
+        raise HTTPException(400, "invalid people")
+    clean["people"] = people[:store.FILTER_MAX_PEOPLE]
+    clean["fav"] = bool(query.get("fav"))
+    if not any(clean.values()):
+        raise HTTPException(400, "empty search")
+    existing = store.saved_searches(user.id)
+    if len(existing) >= SAVED_SEARCHES_MAX and name.strip() not in {s["name"] for s in existing}:
+        raise HTTPException(409, "too many saved searches")
+    return {"id": store.save_search(user.id, name.strip(), clean)}
+
+
+@router.delete("/api/searches/{search_id}")
+def api_delete_saved_search(search_id: int, user: CurrentUser = Depends(require_role("write"))):
+    if not store.delete_saved_search(user.id, search_id):
+        raise HTTPException(404, "saved search not found")
+    return {"ok": True}
 
 
 _pixel_cap_applied = False

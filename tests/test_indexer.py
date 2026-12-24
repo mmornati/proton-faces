@@ -2,6 +2,7 @@ import json
 import queue
 import time
 
+import httpx
 import numpy as np
 import pytest
 from PIL import Image
@@ -639,6 +640,84 @@ class TestTipCheck:
         monkeypatch.setattr(indexer, "get_bridge", lambda: self._FakeBridge([]))
         assert indexer._tip_check({"tip_size": 10}) is False
 
+
+
+class TestEventCheck:
+    class _FakeBridge:
+        def __init__(self, events=None, nodes=(), error=None):
+            self._events, self._nodes, self._error = events, {n["uid"]: n for n in nodes}, error
+            self.asked = []
+
+        def events(self, since=None):
+            self.asked.append(since)
+            if self._error:
+                request = httpx.Request("GET", "http://bridge.test/events")
+                raise httpx.HTTPStatusError("x", request=request, response=httpx.Response(self._error, request=request))
+            return self._events
+
+        def nodes(self, uids):
+            return [self._nodes.get(u, {"uid": u, "missing": True}) for u in uids]
+
+        def timeline_ids(self, limit=0):
+            return [{"uid": u, "captureTime": 1, "tags": n["tags"]} for u, n in self._nodes.items()]
+
+    @staticmethod
+    def _node(uid, media="image/jpeg", main=None, tags=(), albums=()):
+        return {"uid": uid, "name": uid, "mediaType": media, "captureTime": 5, "sha1": f"s-{uid}",
+                "albums": list(albums), "tags": list(tags), "mainPhotoNodeUid": main}
+
+    def _use(self, monkeypatch, bridge):
+        monkeypatch.setattr(indexer, "get_bridge", lambda: bridge)
+        return bridge
+
+    def test_no_cursor_falls_back_to_the_tip_check(self, tmp_db, app_settings, monkeypatch):
+        bridge = self._use(monkeypatch, self._FakeBridge())
+        assert indexer._event_check() is None and bridge.asked == []
+
+    def test_applies_changes_and_moves_the_cursor(self, tmp_db, app_settings, monkeypatch):
+        store.upsert_photos([{"uid": u, "name": u, "size": 7} for u in ("known", "gone")])
+        with store.get_conn() as conn:
+            conn.execute("UPDATE photos SET status='done'")
+        store.set_event_cursor("e1")
+        bridge = self._use(monkeypatch, self._FakeBridge(
+            {"eventId": "e2", "refresh": False, "removed": ["gone", "never-seen"],
+             "changed": ["known", "fresh", "album", "live-video", "vanished"]},
+            [self._node("known", albums=["al1"]), self._node("fresh", tags=["Selfies"]),
+             self._node("album", media="Album"), self._node("live-video", media="video/quicktime", main="fresh")]))
+        assert indexer._event_check() is False
+        assert bridge.asked == ["e1"] and store.event_cursor() == "e2"
+        with store.get_conn() as conn:
+            rows = {r["uid"]: r for r in conn.execute("SELECT uid, status, albums, size_bytes FROM photos")}
+            kinds = conn.execute("SELECT photo_uid, kind FROM photo_kinds").fetchall()
+        assert {u: r["status"] for u, r in rows.items()} == {
+            "known": "done", "fresh": "new", "gone": "pending_removal"}
+        assert rows["known"]["albums"] == '["al1"]' and rows["known"]["size_bytes"] == 7
+        assert [tuple(k) for k in kinds] == [("fresh", "Selfies")]
+
+    def test_cursor_stays_when_applying_fails(self, tmp_db, app_settings, monkeypatch):
+        store.set_event_cursor("e1")
+        bridge = self._use(monkeypatch, self._FakeBridge({"eventId": "e2", "changed": ["a"], "removed": []}))
+        monkeypatch.setattr(bridge, "nodes", lambda uids: (_ for _ in ()).throw(RuntimeError("cut")))
+        with pytest.raises(RuntimeError):
+            indexer._event_check()
+        assert store.event_cursor() == "e1"
+
+    def test_refresh_and_errors_drop_the_cursor(self, tmp_db, app_settings, monkeypatch):
+        store.set_event_cursor("e1")
+        self._use(monkeypatch, self._FakeBridge({"eventId": "e9", "refresh": True}))
+        assert indexer._event_check() is True and store.event_cursor() is None
+        store.set_event_cursor("e1")
+        self._use(monkeypatch, self._FakeBridge(error=404))
+        assert indexer._event_check() is None and store.event_cursor() is None
+
+    def test_full_scan_records_the_cursor_and_categories(self, tmp_db, app_settings, monkeypatch):
+        bridge = self._use(monkeypatch, self._FakeBridge({"eventId": "e5"}, [self._node("p", tags=["Raw"])]))
+        indexer._run_full_scan_and_cleanup()
+        assert store.event_cursor() == "e5" and bridge.asked == [None]
+        with store.get_conn() as conn:
+            assert [tuple(r) for r in conn.execute("SELECT * FROM photo_kinds")] == [("p", "Raw")]
+        indexer._run_full_scan_and_cleanup()
+        assert bridge.asked == [None]
 
 
 class TestExifOrientation:

@@ -404,6 +404,61 @@ async function loadRecentMerges() {
   } catch (e) { box.innerHTML = `<span class="smhint">Error: ${esc(e.message)}</span>`; }
 }
 
+// "Who is this?": unnamed clusters that look like a named person. Clusters start
+// selected; a click deselects one. Confirming merges the selected ones and
+// remembers the others as "not them". Merges can be undone from Recent merges.
+let whoisCount = 0;
+
+async function loadWhois() {
+  const box = $("#whois");
+  if (!box || (_me && _me.role === "read")) return;
+  let data;
+  try { data = await api("/api/people/name-suggestions?limit=10&per_person=24"); } catch (e) { return; }
+  if (!$("#whois")) return;
+  box.hidden = !data.people.length;
+  whoisCount = data.clusters;
+  $("#whoiscount").textContent = whoisCount.toLocaleString();
+  $("#whoislist").innerHTML = data.people.map((p) => `
+    <div class="whois" data-id="${p.person_id}">
+      <div class="whoishead">
+        ${p.cover_url ? `<img src="${esc(p.cover_url)}" alt="">` : ""}
+        <b data-noi18n>${esc(p.name)}</b>
+        <button type="button" class="small" data-whois="yes">Yes, it's them</button>
+        <button type="button" class="secondary small" data-whois="no">None of them</button>
+      </div>
+      <div class="whoisfaces">${p.clusters.map((c) => `
+        <button type="button" class="whoisface" aria-pressed="true" data-cluster="${c.person_id}"
+          title="${Math.round(c.score * 100)}%"><img loading="lazy" src="${esc(c.cover_url || "")}" alt=""><span>${c.face_count}</span></button>`).join("")}
+      </div>
+    </div>`).join("") + '<p class="smhint">Click a face to leave it out. Merges can be undone below.</p>';
+}
+
+async function onWhoisClick(e) {
+  const face = e.target.closest(".whoisface");
+  if (face) { face.setAttribute("aria-pressed", face.getAttribute("aria-pressed") !== "true"); return; }
+  const button = e.target.closest("[data-whois]");
+  if (!button) return;
+  const row = button.closest(".whois");
+  const all = [...row.querySelectorAll(".whoisface")];
+  const picked = (on) => all.filter((f) => (f.getAttribute("aria-pressed") === "true") === on).map((f) => +f.dataset.cluster);
+  const yes = button.dataset.whois === "yes" ? picked(true) : [];
+  const no = button.dataset.whois === "yes" ? picked(false) : all.map((f) => +f.dataset.cluster);
+  const post = (path, ids) => api(`/api/people/${row.dataset.id}/${path}`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ source_ids: ids }) });
+  row.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+  try {
+    if (no.length) await post("reject", no);
+    if (yes.length) toast(`${(await post("merge_all", yes)).merged_count} groups named`);
+    row.remove();
+    whoisCount -= all.length;
+    $("#whoiscount").textContent = whoisCount.toLocaleString();
+    if (!document.querySelector(".whois")) loadWhois();
+  } catch (err) {
+    toast("Error: " + err.message);
+    row.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+  }
+}
+
 async function undoMerge(undoId) {
   try {
     const r = await api(`/api/people/merges/${undoId}/undo`, { method: "POST" });
@@ -1350,9 +1405,9 @@ async function loadMemories() {
 
 let _photosAbort = null;
 
-// Text search options: the sort order, and the city the server read in the query.
+// Text search options: the sort order, and what the server read in the query (city, people, dates).
 state.searchSort = "relevance";
-state.searchIgnorePlace = false;
+state.searchIgnore = [];
 
 function _searchByDate() {
   return !!state.q && state.searchSort !== "relevance";
@@ -1361,7 +1416,8 @@ function _searchByDate() {
 function _searchUrl(q, offset) {
   let url = `/api/search?q=${encodeURIComponent(q)}&limit=${photoPage}&offset=${offset}${_filterQS()}`;
   if (state.searchSort !== "relevance") url += `&sort=${state.searchSort}`;
-  if (state.searchIgnorePlace) url += "&detect_place=false";
+  for (const kind of state.searchIgnore) url += `&detect_${kind}=false`;
+  url += `&tz_offset=${new Date().getTimezoneOffset()}`;
   return url;
 }
 
@@ -1370,11 +1426,16 @@ function _renderSearchOpts(interpreted) {
   box.hidden = !state.q;
   $("#s-sort").value = state.searchSort;
   const hint = $("#searchplace");
-  hint.hidden = !(interpreted && interpreted.place);
-  if (!hint.hidden) {
-    hint.innerHTML = `<span class="fchip"><span>Place</span> <b data-noi18n>${esc(interpreted.place)}</b>` +
-      `<button type="button" id="s-noplace" aria-label="Search everywhere" title="Search everywhere">&times;</button></span>`;
-  }
+  const read = interpreted || {};
+  const chips = [
+    ["people", "People", (read.people || []).join(", "), "Search everyone"],
+    ["place", "Place", read.place, "Search everywhere"],
+    ["dates", "Date", read.dates, "Search all dates"],
+  ].filter(([, , value]) => value);
+  hint.hidden = !chips.length;
+  hint.innerHTML = chips.map(([kind, label, value, action]) =>
+    `<span class="fchip"><span>${label}</span> <b data-noi18n>${esc(value)}</b>` +
+    `<button type="button" data-ignore="${kind}" aria-label="${action}" title="${action}">&times;</button></span>`).join("");
 }
 
 $("#s-sort").addEventListener("change", (e) => {
@@ -1382,8 +1443,9 @@ $("#s-sort").addEventListener("change", (e) => {
   if (state.q) loadPhotos();
 });
 $("#searchplace").addEventListener("click", (e) => {
-  if (!e.target.closest("#s-noplace")) return;
-  state.searchIgnorePlace = true;
+  const button = e.target.closest("[data-ignore]");
+  if (!button) return;
+  state.searchIgnore.push(button.dataset.ignore);
   loadPhotos();
 });
 
@@ -2017,12 +2079,18 @@ function renderPeopleGrid(people) {
         <div id="smmoreslot"></div>
       </div>
     </div>
+    <details class="recentmerges" id="whois" hidden>
+      <summary>Who is this? <span class="dupcount" id="whoiscount"></span></summary>
+      <div id="whoislist"></div>
+    </details>
     <details class="recentmerges" id="recentmerges">
       <summary>Recent merges</summary>
       <div id="recentmergelist"><span class="smhint">Loading…</span></div>
     </details>
     <div class="people-grid">${people.map(personCardHtml).join("")}</div>`;
   $("#recentmerges").addEventListener("toggle", (e) => { if (e.target.open) loadRecentMerges(); });
+  $("#whoislist").addEventListener("click", onWhoisClick);
+  if (!peopleQ) loadWhois();
   const total = $("#peopletotal");
   if (peopleQ) {
     total.textContent = `${people.length} of ${peopleTotal} matching`;
@@ -2805,7 +2873,7 @@ function searchPlaceholder() {
 async function runSearch() {
   const prevQ = state.q;
   state.q = $("#q").value.trim();
-  if (state.q !== prevQ) state.searchIgnorePlace = false;
+  if (state.q !== prevQ) state.searchIgnore = [];
   if (!state.q) {
     if (state.view === "people") return loadPeople("");
     if (state.view === "albums") return loadAlbums("");
@@ -4493,11 +4561,18 @@ document.addEventListener("keydown", (e) => {
 })();
 
 // ----- Combined filters (people together, place, tag, dates, favorites) -----
-const _filters = { people: [], place: "", tag: "", from: "", to: "", fav: false };
+const _filters = { people: [], place: "", tag: "", kind: "", from: "", to: "", fav: false };
+
+// Proton's own photo categories, as the SDK names them.
+const KIND_LABELS = {
+  Favorites: "Proton favorites", Screenshots: "Screenshots", Videos: "Videos", LivePhotos: "Live Photos",
+  MotionPhotos: "Motion photos", Selfies: "Selfies", Portraits: "Portraits", Bursts: "Bursts",
+  Panoramas: "Panoramas", Raw: "RAW",
+};
 
 function _filtersActive() {
   const f = _filters;
-  return !!(f.people.length || f.place || f.tag || f.from || f.to || f.fav);
+  return !!(f.people.length || f.place || f.tag || f.kind || f.from || f.to || f.fav);
 }
 
 function _monthStart(v) { const [y, m] = v.split("-").map(Number); return Math.floor(Date.UTC(y, m - 1, 1) / 1000); }
@@ -4509,6 +4584,7 @@ function _filterQS() {
   for (const p of f.people) parts.push(`person=${encodeURIComponent(p.id)}`);
   if (f.place) parts.push(`place=${encodeURIComponent(f.place)}`);
   if (f.tag) parts.push(`tag=${encodeURIComponent(f.tag)}`);
+  if (f.kind) parts.push(`kind=${encodeURIComponent(f.kind)}`);
   if (f.from) parts.push(`date_from=${_monthStart(f.from)}`);
   if (f.to) parts.push(`date_to=${_monthEnd(f.to)}`);
   if (f.fav) parts.push("only_favorites=1");
@@ -4521,12 +4597,13 @@ function _renderFilterChips() {
   for (const p of f.people) chips.push([`person:${p.id}`, p.name]);
   if (f.place) chips.push(["place", f.place]);
   if (f.tag) chips.push(["tag", "#" + f.tag]);
+  if (f.kind) chips.push(["kind", KIND_LABELS[f.kind] || f.kind]);
   if (f.from || f.to) chips.push(["dates", `${f.from || "…"} → ${f.to || "…"}`]);
   if (f.fav) chips.push(["fav", "Favorites"]);
   box.hidden = !chips.length;
   box.innerHTML = chips.map(([k, label]) =>
     `<span class="fchip">${esc(label)}<button type="button" data-k="${esc(k)}" aria-label="Remove filter ${esc(label)}">&times;</button></span>`
-  ).join("") + (chips.length ? '<button type="button" class="fclearall" data-k="all">Clear all</button>' : "");
+  ).join("") + (chips.length ? '<button type="button" class="fclearall" data-k="save" data-write>Save search</button><button type="button" class="fclearall" data-k="all">Clear all</button>' : "");
   const n = chips.length;
   $("#filtercount").hidden = !n;
   $("#filtercount").textContent = n ? ` · ${n}` : "";
@@ -4534,7 +4611,7 @@ function _renderFilterChips() {
 }
 
 function _resetFilters() {
-  Object.assign(_filters, { people: [], place: "", tag: "", from: "", to: "", fav: false });
+  Object.assign(_filters, { people: [], place: "", tag: "", kind: "", from: "", to: "", fav: false });
   _renderFilterChips();
   closeFilterPanel();
 }
@@ -4574,9 +4651,47 @@ function openFilterPanel() {
     sel.innerHTML = '<option value="">Any</option>' + tags.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join("");
     sel.value = _filters.tag;
   }).catch(() => {});
+  api("/api/kinds").then((d) => {
+    const kinds = d.kinds || [];
+    $("#f-kind-row").hidden = !kinds.length;
+    $("#f-kind").innerHTML = '<option value="">All types</option>' + kinds.map((k) =>
+      `<option value="${esc(k.name)}">${esc(KIND_LABELS[k.name] || k.name)}</option>`).join("");
+    $("#f-kind").value = _filters.kind;
+  }).catch(() => {});
+  _loadSavedSearches();
   panel.hidden = false;
   $("#btn-filter").setAttribute("aria-expanded", "true");
   $("#f-person").focus();
+}
+
+let _savedSearches = [];
+
+async function _loadSavedSearches() {
+  try { _savedSearches = (await api("/api/searches")).searches || []; } catch (e) { _savedSearches = []; }
+  $("#f-saved-row").hidden = !_savedSearches.length;
+  $("#f-saved").innerHTML = _savedSearches.map((s) =>
+    `<span class="fchip"><button type="button" class="fopen" data-open="${s.id}" data-noi18n>${esc(s.name)}</button>` +
+    `<button type="button" data-del="${s.id}" aria-label="Delete saved search" title="Delete saved search">&times;</button></span>`).join("");
+}
+
+async function _saveSearch() {
+  const suggested = [state.q, ..._filters.people.map((p) => p.name), _filters.place, _filters.tag].filter(Boolean).join(" ");
+  const name = (prompt("Name this search:", suggested) || "").trim();
+  if (!name) return;
+  const query = { ..._filters, q: state.q || "", people: _filters.people.map((p) => p.id) };
+  try {
+    await api("/api/searches", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, query }) });
+    toast("Search saved. Find it under Filters.");
+  } catch (e) { toast("Error: " + e.message); }
+}
+
+function _openSavedSearch(saved) {
+  const { q, people, place, tag, kind, from, to, fav } = saved.query;
+  Object.assign(_filters, { people: people.map((p) => ({ id: p.id, name: p.name || "Unknown person" })), place, tag, kind, from, to, fav });
+  if (q !== state.q) state.searchIgnore = [];
+  state.q = q;
+  $("#q").value = q;
+  _applyFilters();
 }
 
 function closeFilterPanel() {
@@ -4593,15 +4708,25 @@ function closeFilterPanel() {
   $("#f-apply").addEventListener("click", () => {
     _filters.place = $("#f-place").value.trim();
     _filters.tag = $("#f-tag").value;
+    _filters.kind = $("#f-kind").value;
     _filters.from = $("#f-from").value;
     _filters.to = $("#f-to").value;
     _filters.fav = $("#f-fav").checked;
     _applyFilters();
   });
   $("#f-clear").addEventListener("click", () => {
-    Object.assign(_filters, { people: [], place: "", tag: "", from: "", to: "", fav: false });
+    Object.assign(_filters, { people: [], place: "", tag: "", kind: "", from: "", to: "", fav: false });
     _applyFilters();
   });
+  $("#f-saved").addEventListener("click", async (e) => {
+    const open = e.target.closest("[data-open]"), del = e.target.closest("[data-del]");
+    if (open) _openSavedSearch(_savedSearches.find((s) => s.id === +open.dataset.open));
+    if (!del) return;
+    e.stopPropagation(); // the chip is redrawn: the outside-click handler would close the panel
+    try { await api(`/api/searches/${del.dataset.del}`, { method: "DELETE" }); } catch (err) { toast("Error: " + err.message); }
+    _loadSavedSearches();
+  });
+  $("#s-save").addEventListener("click", _saveSearch);
   $("#f-people").addEventListener("click", (e) => {
     const b = e.target.closest("button[data-pid]");
     if (!b) return;
@@ -4638,10 +4763,12 @@ function closeFilterPanel() {
     const b = e.target.closest("button[data-k]");
     if (!b) return;
     const k = b.dataset.k;
-    if (k === "all") Object.assign(_filters, { people: [], place: "", tag: "", from: "", to: "", fav: false });
+    if (k === "save") return void _saveSearch();
+    if (k === "all") Object.assign(_filters, { people: [], place: "", tag: "", kind: "", from: "", to: "", fav: false });
     else if (k.startsWith("person:")) _filters.people = _filters.people.filter((p) => `person:${p.id}` !== k);
     else if (k === "place") _filters.place = "";
     else if (k === "tag") _filters.tag = "";
+    else if (k === "kind") _filters.kind = "";
     else if (k === "dates") { _filters.from = ""; _filters.to = ""; }
     else if (k === "fav") _filters.fav = false;
     _applyFilters();

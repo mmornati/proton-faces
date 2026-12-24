@@ -67,6 +67,8 @@ EXPECTED_ROUTES = {
     ("GET", "/api/people"),
     ("GET", "/api/people/duplicates"),
     ("GET", "/api/people/suggested-merges"),
+    ("GET", "/api/people/name-suggestions"),
+    ("POST", "/api/people/{person_id}/reject"),
     ("GET", "/api/people/{person_id}/cover"),
     ("GET", "/api/people/{person_id}/faces"),
     ("GET", "/api/people/{person_id}/map"),
@@ -90,6 +92,10 @@ EXPECTED_ROUTES = {
     ("GET", "/api/stats"),
     ("GET", "/api/status"),
     ("GET", "/api/tags"),
+    ("GET", "/api/kinds"),
+    ("GET", "/api/searches"),
+    ("POST", "/api/searches"),
+    ("DELETE", "/api/searches/{search_id}"),
     ("PATCH", "/api/admin/users/{user_id}"),
     ("PATCH", "/api/photos/{uid}"),
     ("POST", "/api/admin/backup"),
@@ -199,7 +205,7 @@ def test_service_worker_never_caches_failed_shell():
     _, sw = _spa_sources()
     # Only a real 200 for the app's own entry point may become the shell.
     assert 'if (resp.ok && resp.type === "basic" && url.pathname === "/")' in sw
-    assert 'const VERSION = "pf-shell-v11"' in sw
+    assert 'const VERSION = "pf-shell-v12"' in sw
 
 
 def test_service_worker_thumb_cache_is_bounded_and_signed_only():

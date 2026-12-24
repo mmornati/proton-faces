@@ -26,12 +26,14 @@ from store import (
     live_person_ids,
     merge_people_bulk,
     merge_person,
+    name_rejections,
     people_by_ids,
     person_map_markers,
     person_mean_matrix_from_cache,
     photos_for_person,
     recent_merges,
     record_merge,
+    reject_names,
     rename_person,
     set_person_cover_face_if_unset,
     similar_faces,
@@ -577,6 +579,45 @@ def api_people_suggested_merges(threshold: float = 0.40, limit: int = 50, offset
         "limit": limit,
         "offset": offset,
     }
+
+
+@router.get("/api/people/name-suggestions")
+def api_name_suggestions(limit: int = 20, per_person: int = 24):
+    """Unnamed clusters that look like a named person, to confirm by hand."""
+    limit = api._clamp_limit(limit, default=20)
+    per_person = api._clamp_limit(per_person, default=24)
+    with api._suggested_cache_lock:
+        entry = api._name_suggestions_cache
+        if entry is None or time.time() - entry[0] >= api._SUGGESTED_CACHE_TTL:
+            entry = api._name_suggestions_cache = (time.time(), api._name_suggestion_rows())
+    # Several workers each hold their own cache: read what was answered since from the database.
+    rejected = name_rejections()
+    live = set(live_person_ids([c["person_id"] for r in entry[1] for c in r["clusters"]]))
+    rows = []
+    for r in entry[1]:
+        clusters = [c for c in r["clusters"]
+                    if c["person_id"] in live and (r["person_id"], c["person_id"]) not in rejected]
+        if clusters:
+            rows.append({**r, "clusters": clusters, "face_count": sum(c["face_count"] for c in clusters)})
+    return {
+        "people": [{**r, "cluster_count": len(r["clusters"]), "clusters": r["clusters"][:per_person]}
+                   for r in rows[:limit]],
+        "total": len(rows),
+        "clusters": sum(len(r["clusters"]) for r in rows),
+        "faces": sum(r["face_count"] for r in rows),
+    }
+
+
+@router.post("/api/people/{person_id}/reject")
+def api_reject_names(person_id: int, body: dict = Body(...),
+                     user: CurrentUser = Depends(require_role("write"))):
+    """"Not them": never suggest these clusters for this person again."""
+    ids = body.get("source_ids")
+    if not isinstance(ids, list) or not ids or not all(type(i) is int for i in ids):
+        raise HTTPException(400, "source_ids list required")
+    if get_person(person_id) is None:
+        raise HTTPException(404, "person not found")
+    return {"ok": True, "rejected": reject_names(person_id, ids[:MERGE_ALL_MAX_SOURCES])}
 
 
 @router.get("/api/people/{person_id}/photos")

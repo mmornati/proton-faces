@@ -9,6 +9,16 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 ### Added
 
 - `STATUS_TOKEN` (optional, off by default): a read-only token that lets a monitoring tool read library counts, indexer state and disk usage from `/api/status`. No other route accepts it.
+- Search reads people and dates in the query, in French and English: "Anna plage été 2022". Each shows as a removable chip, like the city.
+- **Who is this?** on the People page: unnamed groups that look like a named person, to confirm or reject in one click.
+- **Type** filter with Proton's own categories (selfies, screenshots, panoramas…).
+- Saved searches, private to each user.
+- `proton-bridge login`: create the Proton session without installing the CLI.
+
+### Changed
+
+- The bridge is built on Proton's SDK `cli/v0.9.0` and identifies itself as `external-drive-proton_faces`, as Proton asks of third-party clients, instead of `cli-drive`. If Proton refuses the existing session, sign in again with `docker compose run --rm proton-bridge login`.
+- Between full scans the indexer asks Proton only for what changed. A new upload costs two requests instead of a listing of the whole library, and deletions and album changes are noticed at the next check instead of the next full scan. The full scan remains, and only it confirms deletions.
 
 ## 1.7.1 — 2026-12-21
 

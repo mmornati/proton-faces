@@ -791,16 +791,19 @@ class TestEmbeddingCacheSWR:
         assert data["mat"].shape[0] == 1
         assert not store._embedding_cache_refreshing
 
-    def test_expired_serves_stale_then_background_refresh_swaps(self, tmp_db):
+    def test_expired_serves_stale_then_background_refresh_swaps(self, tmp_db, monkeypatch):
         self._seed_face("p1", 0.1)
         first = store._embedding_cache_data()
         assert first["mat"].shape[0] == 1
         self._force_expiry()
+        real_build, checked = store._build_embedding_cache, threading.Event()
+        monkeypatch.setattr(store, "_build_embedding_cache", lambda: checked.wait(5) and real_build())
         stale = store._embedding_cache_data()
         # The expired call must return the existing object immediately (no
         # blocking rebuild), and kick off a background refresh.
         assert stale is first
         assert store._embedding_cache_refreshing
+        checked.set()
         self._wait_refresh()
         # A new face added after expiry is picked up by the swap.
         self._seed_face("p2", 0.2)
@@ -1965,7 +1968,7 @@ class TestPerfPass:
         assert store._seen_generation == 2
 
     def test_compact_database_reports_sizes(self, tmp_db):
-        store.upsert_photos([_photo(f"v{i}") for i in range(50)])
+        store.upsert_photos([_photo(f"v{i}") for i in range(500)])
         with store.get_conn() as conn:
             conn.execute("DELETE FROM photos")
         store._close_local_conns()
@@ -2070,3 +2073,14 @@ class TestPhotosInPlaces:
         store.set_archived("b", True)
         assert store.photo_uids_in_places(["Willems, Nord"]) == {"a"}
         assert store.photo_uids_in_places(["Willems, Nord"], date_from=2) == set()
+
+
+def test_photo_kinds_writes_only_changes(tmp_db):
+    store.upsert_photos([_photo("a"), _photo("b")])
+    assert store.set_photo_kinds({"a": ["Selfies"], "b": [], "unknown": ["Raw"]}) == 1
+    assert store.set_photo_kinds({"a": ["Selfies"], "b": []}) == 0
+    assert store.set_photo_kinds({"a": ["Raw"], "b": ["Raw"]}) == 2
+    assert store.kind_counts() == []  # no thumbnail yet
+    for uid in "ab":
+        store.set_photo_done(uid, f"thumbs/{uid}.webp", None, None)
+    assert store.kind_counts() == [("Raw", 2)]

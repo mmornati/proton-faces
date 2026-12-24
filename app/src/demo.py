@@ -144,7 +144,7 @@ class DemoBridge:
 
     def timeline_ids(self, limit: int = 0) -> list[dict]:
         items = [
-            {"uid": n["uid"], "captureTime": n.get("captureTime")}
+            {"uid": n["uid"], "captureTime": n.get("captureTime"), "tags": n.get("tags") or []}
             for n in self._fixture["timeline"]
         ]
         items.sort(key=lambda n: n.get("captureTime") or 0, reverse=True)

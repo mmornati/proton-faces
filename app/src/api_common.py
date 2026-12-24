@@ -518,6 +518,30 @@ def _suggested_rows(threshold: float) -> list[dict]:
     return rows
 
 
+def _name_suggestion_rows() -> list[dict]:
+    """Named people with the unnamed clusters that look like them, most faces to gain first."""
+    import face_suggest
+
+    people = {p["id"]: p for p in _people_all_cached()}
+    named = {pid for pid, p in people.items() if p["name"]}
+    data = api._embedding_cache_data()
+    if not named or data["mat"].shape[0] == 0:
+        return []
+    found = face_suggest.suggest(data["mat"], data["person_ids"], data["photo_uids"], named,
+                                 store.person_mean_matrix_from_cache())
+    rows = []
+    for pid, clusters in found.items():
+        clusters = [{"person_id": cid, "cover_url": people[cid]["cover_url"],
+                     "face_count": people[cid]["face_count"], "score": round(score, 3)}
+                    for cid, score in clusters if cid in people]
+        if clusters:
+            p = people[pid]
+            rows.append({"person_id": pid, "name": p["name"], "cover_url": p["cover_url"],
+                         "face_count": sum(c["face_count"] for c in clusters), "clusters": clusters})
+    rows.sort(key=lambda r: (-r["face_count"], r["person_id"]))
+    return rows
+
+
 # --- Merge propagation (used after merges / renames) -----------------------
 
 def _merge_propagate(person_id: int, threshold: float | None = None) -> int:
@@ -670,10 +694,10 @@ def _search_results(ranked: list, user_id: int) -> dict:
 
 
 def _photo_filters(person, place, tag, date_from, date_to, only_favorites, user_id,
-                   include_archived: bool = False) -> dict:
+                   include_archived: bool = False, kind: str | None = None) -> dict:
     """Keyword arguments for store.filtered_photos / filtered_photo_uids."""
     return {
-        "person_ids": list(person or []), "place": place or None, "tag": tag or None,
+        "person_ids": list(person or []), "place": place or None, "tag": tag or None, "kind": kind or None,
         "date_from": date_from, "date_to": date_to, "only_favorites": bool(only_favorites),
         "user_id": user_id, "include_archived": include_archived,
     }
@@ -726,6 +750,21 @@ def _city_index() -> dict:
     index = search_query.build_city_index([(r["place"], r["photo_count"]) for r in rows])
     _city_index_cache = (now, index)
     return index
+
+
+_PEOPLE_INDEX_TTL = 60.0
+_people_index_cache: tuple[float, dict] | None = None
+
+
+def _people_index() -> dict:
+    """Named people for query parsing, rebuilt every minute."""
+    global _people_index_cache
+    import search_query
+
+    now = time.time()
+    if _people_index_cache is None or now - _people_index_cache[0] >= _PEOPLE_INDEX_TTL:
+        _people_index_cache = (now, search_query.build_people_index(store.named_people()))
+    return _people_index_cache[1]
 
 
 def _face_similarity(emb: np.ndarray, limit: int, user_id: int) -> dict:

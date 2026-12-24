@@ -233,6 +233,16 @@ class BridgeClient:
             r.raise_for_status()
             return self._ndjson_items(r)
 
+    def events(self, since: str | None = None) -> dict:
+        """Changes since a cursor: {eventId, refresh, changed, removed}; the current cursor when None."""
+        r = self._client.get(
+            f"{self.base_url}/events", params={"since": since} if since else None, headers=self._headers(),
+            timeout=httpx.Timeout(300.0, connect=30.0),
+        )
+        self._raise_transient(r)
+        r.raise_for_status()
+        return r.json()
+
     def albums(self) -> dict:
         """Return all albums as {uid, name} pairs (plain JSON)."""
         r = self._client.get(

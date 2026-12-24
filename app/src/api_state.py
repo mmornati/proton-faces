@@ -79,6 +79,7 @@ _dups_cache_lock = threading.Lock()
 
 _suggested_cache: dict[float, tuple[float, list]] = {}
 _suggested_cache_lock = threading.Lock()
+_name_suggestions_cache: tuple[float, list] | None = None
 
 _photo_dups_cache: tuple[float, dict[int, list]] | None = None
 _photo_dups_cache_lock = threading.Lock()
@@ -139,6 +140,7 @@ def _invalidate_dups_cache() -> None:
     import api
     api._dups_cache = None
     api._suggested_cache.clear()
+    api._name_suggestions_cache = None
 
 
 def _invalidate_photo_dups_cache() -> None:

@@ -3,7 +3,7 @@
 # The published @protontech/drive-sdk npm package cannot run standalone because its
 # authentication module (proton-drive-sdk-account) is not published. The bridge is
 # therefore built inside the Proton Drive SDK monorepo at image build time, pinned to
-# the commit behind the cli/v0.8.0 tag, reusing the CLI's own init()/auth/crypto
+# the commit behind the cli/v0.9.0 tag, reusing the CLI's own init()/auth/crypto
 # machinery.
 #
 # Our code is dropped in on top of the pinned upstream: the HTTP service
@@ -15,13 +15,10 @@
 FROM oven/bun:1.4@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS build
 
 ARG SDK_REPO=https://github.com/ProtonDriveApps/sdk.git
-# SDK pinned to the commit behind the cli/v0.8.0 tag. Upstream rewrote its history after
-# 2026-09-10: the tag moved from 5491f2e to 29eeb2c (same author date and message; the
-# trees differ only by removed .eslintrc.js files and an added client/js/bun.lock, none
-# of which the bridge uses), and 5491f2e is no longer reachable from any ref, so the
-# shallow clone below could not check it out. Re-resolved 2026-12-06.
+# SDK pinned to the commit behind the cli/v0.9.0 tag (2026-10-05). The pin is a full SHA
+# because upstream has moved a tag before (cli/v0.8.0, 2026-09).
 # Keep the ARG so testing can point at a fork; the default must stay a full SHA.
-ARG SDK_REF=29eeb2cc74d71948fcd70723aa155ef193fb773d
+ARG SDK_REF=df581d96a1eae92afdf088e684f5244fab6da75d
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git ca-certificates \
@@ -30,7 +27,7 @@ RUN apt-get update \
 WORKDIR /sdk
 # Clone the tag (cheap shallow fetch) then pin the working tree to the exact
 # commit SHA. --branch cannot take a raw SHA, hence the two-step form.
-RUN git clone --depth 1 --branch cli/v0.8.0 "${SDK_REPO}" . \
+RUN git clone --depth 1 --branch cli/v0.9.0 "${SDK_REPO}" . \
     && git checkout --detach "${SDK_REF}"
 
 # Drop our HTTP service into the CLI source tree so it can import ./init etc.

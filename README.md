@@ -127,7 +127,8 @@ admin area. Override the password with `DEMO_ADMIN_PASSWORD=...`. See the
   (sync / fullres / face detection / CLIP / cluster / GPS) on its own cores. `app` serves the
   FastAPI search API and the vanilla-JS web UI on `:8080`.
 - **No GPU required.** All ML runs locally on CPU: InsightFace (RetinaFace + ArcFace) for faces,
-  CLIP ViT-B/32 via ONNX Runtime for free-text search, HDBSCAN for people clustering, offline
+  CLIP ViT-B/32 or Google's multilingual SigLIP 2 (`SEARCH_MODEL=siglip2`, about twice as
+  precise on French queries) via ONNX Runtime for free-text search, HDBSCAN for people clustering, offline
   reverse-geocoding for places.
 - **SQLite is the only datastore.** The `indexer` and `app` containers share the index via WAL
   mode + a 30 s busy_timeout and per-row atomic claims — no extra coordination needed.
@@ -168,7 +169,6 @@ mkdocs serve         # http://127.0.0.1:8000
 
 ## 🧭 Roadmap / ideas
 
-- Split people clusters (currently you can merge but not split — manually re-tag works)
 - Edit album membership (albums are read-only at present)
 
 ---
@@ -184,7 +184,8 @@ mkdocs serve         # http://127.0.0.1:8000
 
 ## 📄 License
 
-[MIT](LICENSE)
+[MIT](LICENSE) for the code. The bundled InsightFace `buffalo_l` face models are licensed by their
+authors for [non-commercial research purposes only](https://github.com/deepinsight/insightface#license).
 
 ## ⚠️ Disclaimer
 

@@ -97,6 +97,16 @@ main { padding: 18px; }
 .smrow .smbadge { background: var(--accent-soft); color: var(--accent-strong); font-family: var(--mono); font-size: 11px; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
 .smrow .smreview { margin-left: auto; }
 .smhint { color: var(--muted); font-size: 12px; }
+#whoislist { padding: 0 14px 10px; }
+.whois { padding: 10px 0; border-top: 1px solid var(--border); }
+.whoishead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.whoishead img { width: 40px; height: 40px; border-radius: 50%; object-fit: cover; }
+.whoishead b { margin-right: auto; }
+.whoisfaces { display: flex; flex-wrap: wrap; gap: 6px; }
+.whoisface { position: relative; width: 60px; height: 60px; padding: 0; border: 2px solid var(--accent); border-radius: 10px; overflow: hidden; background: var(--panel2); cursor: pointer; }
+.whoisface img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.whoisface span { position: absolute; right: 2px; bottom: 2px; padding: 0 5px; border-radius: 999px; background: rgba(8,9,11,.7); color: #fff; font: 10px var(--mono); }
+.whoisface[aria-pressed="false"] { border-color: transparent; opacity: .35; }
 .smmore { display: block; width: 100%; margin-top: 4px; padding: 7px; background: var(--panel2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; font-size: 12.5px; }
 .smmore:hover { background: var(--panel); border-color: var(--border2); }
 /* merge picker modal */
