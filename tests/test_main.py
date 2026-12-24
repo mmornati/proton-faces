@@ -1,4 +1,6 @@
 
+import sqlite3
+
 import auth
 import main
 import store
@@ -124,3 +126,19 @@ class TestQuietProbeFilter:
         import logging
 
         assert any(isinstance(x, main.QuietProbeFilter) for x in logging.getLogger("uvicorn.access").filters)
+
+
+class TestEnsureSchema:
+    def test_creates_the_tables_a_new_version_adds(self, app_settings):
+        store.init_db()
+        with store.get_conn() as conn:
+            conn.execute("DROP TABLE person_aliases")
+        main._ensure_schema()
+        assert store.people_aliases() == {}
+
+    def test_a_busy_database_does_not_stop_the_app(self, monkeypatch):
+        def busy():
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(store, "init_db", busy)
+        main._ensure_schema()

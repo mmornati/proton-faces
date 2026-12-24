@@ -156,3 +156,23 @@ def test_filler_words_do_not_slow_the_date_parser():
     start = time.perf_counter()
     sq.parse("en " * 4000, INDEX, today=dt.date(2026, 12, 24))
     assert time.perf_counter() - start < 1
+
+
+def test_aliases_name_people_and_settle_ambiguous_first_names():
+    index = sq.build_people_index([(1, "Jeanne Rossi"), (2, "Marie Martin"), (3, "Marie Durand"), (4, "Lucie Roy")],
+                                  {1: ["Mamie", "Tante Jo"], 3: ["Marie"], 4: ["mamie", "les"]})
+    def found(q):
+        p = sq.parse(q, {}, index)
+        return p.text, p.people
+    assert found("tante jo au ski") == ("au ski", [("Jeanne Rossi", [1])])
+    assert found("marie plage") == ("plage", [("Marie Durand", [3])])
+    assert found("photos de mamie") == ("photos", [("mamie", [1, 4])])
+    assert found("les chiens") == ("les chiens", [])
+
+
+@pytest.mark.parametrize("alias, ok", [
+    ("Mamie", True), ("Tante Jo", True), ("JB", False), ("les", False), ("2019", False), ("été", False),
+    ("de la", False), ("a b c d e", False), ("", False), ("!!", False),
+])
+def test_usable_alias(alias, ok):
+    assert sq.usable_alias(alias) is ok
