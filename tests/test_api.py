@@ -3791,6 +3791,11 @@ class TestSearchPlacesAndSort:
         monkeypatch.setattr(api, "embed_text", lambda text, *_a: seen.append(text) or _emb(5))
         return seen
 
+    def test_overlong_query_is_refused(self, client, password_hash):
+        _seed_user(password_hash=password_hash)
+        r = client.get("/api/search", params={"q": "en " * 101}, headers=_bearer(client))
+        assert r.status_code == 422
+
     def test_city_in_query_filters_and_rest_ranks(self, client, monkeypatch, password_hash):
         seen = self._seed(monkeypatch, password_hash)
         r = client.get("/api/search", params={"q": "maison à willems"}, headers=_bearer(client))

@@ -126,7 +126,7 @@ _CHRISTMAS = {"noel", "christmas", "xmas"}
 _YEAR = r"(?P<{}>(?:19|20)\d\d)"
 _PERIOD = "(?P<period>" + "|".join(sorted([*_MONTHS, *_SEASONS, *_CHRISTMAS], key=len, reverse=True)) + ")"
 _MONTH = "(?P<month>" + "|".join(sorted(_MONTHS, key=len, reverse=True)) + ")"
-_LEAD = r"\b(?:(?:en|in|du|de|d|le|l|on|the|a|au|from|of|cet|cette) )*?"
+_LEAD = r"\b(?:(?:en|in|du|de|d|le|l|on|the|a|au|from|of|cet|cette) ){0,3}?"
 _Y, _Y2 = _YEAR.format("y"), _YEAR.format("y2")
 _DAY = r"(?P<d>[0-3]?\d)(?:er|st|nd|rd|th)?"
 _UNITS = {"jour": "day", "day": "day", "semaine": "week", "week": "week", "mois": "month", "month": "month",

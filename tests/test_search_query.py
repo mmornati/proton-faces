@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import time
 
 import pytest
 
@@ -149,3 +150,9 @@ def test_name_shared_with_a_city_is_a_place_after_a_locative():
 def test_people_city_and_dates_together():
     p = sq.parse("Anna gâteau à Willems en août 2021", INDEX, PEOPLE, TODAY)
     assert (p.text, p.city, p.people, p.dates.label) == ("gâteau", "Willems", [("Anna Rossi", [1])], "en août 2021")
+
+
+def test_filler_words_do_not_slow_the_date_parser():
+    start = time.perf_counter()
+    sq.parse("en " * 4000, INDEX, today=dt.date(2026, 12, 24))
+    assert time.perf_counter() - start < 1

@@ -22,7 +22,7 @@ router = APIRouter()
 
 
 @router.get("/api/search")
-def api_search(q: str, limit: int = 60, offset: int = 0,
+def api_search(q: str = Query(..., max_length=300), limit: int = 60, offset: int = 0,
                 person: list[int] | None = Query(None), place: str | None = None,
                 tag: str | None = None, date_from: int | None = None, date_to: int | None = None,
                 only_favorites: bool = False, sort: str = "relevance", detect_place: bool = True,
