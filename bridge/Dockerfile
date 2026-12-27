@@ -12,7 +12,7 @@
 
 # Base image pinned by digest — oven/bun:1.4 (bun 1.4.2 as of 2026-09-20).
 # Resolve a fresh digest with: docker buildx imagetools inspect oven/bun:1.4
-FROM oven/bun:1.4@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS build
+FROM oven/bun:1.5@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8 AS build
 
 ARG SDK_REPO=https://github.com/ProtonDriveApps/sdk.git
 # SDK pinned to the commit behind the cli/v0.9.0 tag (2026-10-05). The pin is a full SHA
