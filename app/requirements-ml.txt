@@ -8,4 +8,4 @@
 pillow-heif>=1.9.0,<1.10
 onnxruntime>=1.32.0,<1.33
 insightface>=2.2,<3
-tokenizers>=0.23.3,<0.24
+tokenizers>=1.0.0,<1.1

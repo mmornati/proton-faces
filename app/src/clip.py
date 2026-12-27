@@ -108,19 +108,24 @@ def _load_siglip_vision():
         return _sess_svision
 
 
+def _load_tokenizer(path, max_length: int, pad: tuple[int, str] | None = None):
+    """Truncates to ``max_length``; pads to it with ``pad`` = (id, token) when given."""
+    from tokenizers import Padding, Tokenizer, Truncation
+
+    tokenizer = Tokenizer.from_file(str(path))
+    tokenizer.truncation = Truncation(max_length=max_length)
+    tokenizer.padding = Padding(length=max_length, pad_id=pad[0], pad_token=pad[1]) if pad else None
+    return tokenizer.compile()
+
+
 def _load_siglip_text():
     global _sess_stext, _stokenizer
     if _sess_stext is not None:
         return _sess_stext, _stokenizer
     with _lock:
         if _sess_stext is None:
-            from tokenizers import Tokenizer
-
             start = time.perf_counter()
-            tokenizer = Tokenizer.from_file(str(_siglip_dir() / "tokenizer.json"))
-            tokenizer.enable_truncation(max_length=_SIG_SEQ)
-            tokenizer.enable_padding(length=_SIG_SEQ, pad_id=_SIG_PAD_ID, pad_token="<pad>")
-            _stokenizer = tokenizer
+            _stokenizer = _load_tokenizer(_siglip_dir() / "tokenizer.json", _SIG_SEQ, (_SIG_PAD_ID, "<pad>"))
             _sess_stext = _siglip_session("textual.onnx")
             telemetry.record_model_load("siglip2_text", time.perf_counter() - start)
             log.info("SigLIP 2 text encoder loaded")
@@ -229,14 +234,10 @@ def _load_text():
             return _sess_text, _tokenizer
         start = time.perf_counter()
         import onnxruntime as ort
-        from tokenizers import Tokenizer
 
         clip_dir = _model_dir()
         text_path = clip_dir / "text_model.onnx"
-        tokenizer = Tokenizer.from_file(str(clip_dir / "tokenizer.json"))
-        tokenizer.enable_truncation(max_length=_SEQ)
-        tokenizer.enable_padding(length=_SEQ, pad_id=_PAD_ID, pad_token="<|endoftext|>")
-        _tokenizer = tokenizer
+        _tokenizer = _load_tokenizer(clip_dir / "tokenizer.json", _SEQ, (_PAD_ID, "<|endoftext|>"))
         _sess_text = ort.InferenceSession(
             str(text_path),
             sess_options=_session_options(ort),
@@ -257,12 +258,9 @@ def _load_mtext():
             return _sess_mtext, _mtokenizer, _mproj
         start = time.perf_counter()
         import onnxruntime as ort
-        from tokenizers import Tokenizer
 
         d = _mclip_dir()
-        tokenizer = Tokenizer.from_file(str(d / "tokenizer.json"))
-        tokenizer.enable_truncation(max_length=_MSEQ)
-        tokenizer.no_padding()
+        tokenizer = _load_tokenizer(d / "tokenizer.json", _MSEQ)
         proj = _read_safetensors_matrix(d / "dense.safetensors")
         sess = ort.InferenceSession(
             str(d / "model.onnx"),

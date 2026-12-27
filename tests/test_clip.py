@@ -1,3 +1,5 @@
+import sys
+import types
 
 import numpy as np
 import pytest
@@ -411,3 +413,40 @@ class TestSiglip2:
         monkeypatch.setattr(clip, "_stokenizer", tok)
         clip.warm_up_text("siglip2")
         assert tok.seen == ["a beach"]
+
+
+class TestLoadTokenizer:
+    """The unit-test env has no tokenizers wheel: stub the 1.x API surface."""
+
+    @pytest.fixture
+    def loaded(self, monkeypatch):
+        class _Tokenizer:
+            truncation = None
+            padding = "from tokenizer.json"
+
+            @classmethod
+            def from_file(cls, path):
+                tok = cls()
+                tok.path = path
+                return tok
+
+            def compile(self):
+                return ("compiled", self)
+
+        module = types.ModuleType("tokenizers")
+        module.Tokenizer = _Tokenizer
+        module.Truncation = lambda **kw: kw
+        module.Padding = lambda **kw: kw
+        monkeypatch.setitem(sys.modules, "tokenizers", module)
+
+    def test_pads_and_truncates_to_the_same_length(self, loaded, tmp_path):
+        state, tok = clip._load_tokenizer(tmp_path / "tokenizer.json", 77, (49407, "<|endoftext|>"))
+        assert state == "compiled"
+        assert tok.path == str(tmp_path / "tokenizer.json")
+        assert tok.truncation == {"max_length": 77}
+        assert tok.padding == {"length": 77, "pad_id": 49407, "pad_token": "<|endoftext|>"}
+
+    def test_without_pad_clears_the_file_default(self, loaded, tmp_path):
+        _, tok = clip._load_tokenizer(tmp_path / "tokenizer.json", 128)
+        assert tok.truncation == {"max_length": 128}
+        assert tok.padding is None

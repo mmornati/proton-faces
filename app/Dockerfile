@@ -59,13 +59,14 @@ RUN mkdir -p /models/clip \
     && python - <<'PY'
 import numpy as np
 import onnxruntime as ort
-from tokenizers import Tokenizer
+from tokenizers import Padding, Tokenizer, Truncation
 # warm up both sessions with a dummy input
 vis = ort.InferenceSession("/models/clip/vision_model.onnx", providers=["CPUExecutionProvider"])
 txt = ort.InferenceSession("/models/clip/text_model.onnx", providers=["CPUExecutionProvider"])
 tok = Tokenizer.from_file("/models/clip/tokenizer.json")
-tok.enable_truncation(max_length=77)
-tok.enable_padding(length=77, pad_id=49407, pad_token="<|endoftext|>")
+tok.truncation = Truncation(max_length=77)
+tok.padding = Padding(length=77, pad_id=49407, pad_token="<|endoftext|>")
+tok = tok.compile()
 pix = np.zeros((1, 3, 224, 224), dtype=np.float32)
 _ = vis.run(None, {"pixel_values": pix})[0]
 ids = np.array([tok.encode("a beach").ids], dtype=np.int64)
