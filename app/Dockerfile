@@ -15,7 +15,7 @@
 # runtime image only receives the virtualenv and /models, so compilers, curl
 # and unzip never ship. The base is pinned by digest (Dependabot bumps it);
 # both stages must use the same one so compiled extensions match the runtime.
-FROM python:3.14-slim@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76 AS builder
+FROM python:3.14-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0 AS builder
 
 # onnxruntime wheels need libgomp1 (also for the warm-up run below);
 # build-essential compiles reverse_geocoder; curl downloads the baked CLIP
@@ -154,7 +154,7 @@ PY
 RUN unzip -o /models/insightface/models/buffalo_l.zip -d /models/insightface/models/buffalo_l/ \
     && rm /models/insightface/models/buffalo_l.zip
 
-FROM python:3.14-slim@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76
+FROM python:3.14-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0
 
 # Runtime-only system deps: onnxruntime wheels need libgomp1; ffmpeg extracts
 # video poster frames and reads durations via ffprobe.
