@@ -537,7 +537,9 @@ async function streamFullPhoto(ctx: Awaited<ReturnType<typeof init>>, limiter: T
         // The download is already aborted on client disconnect via
         // request.signal → timeout.signal → getFileDownloader; the cancel
         // hook is a belt-and-suspenders guard for other cancel paths.
-        const pipe = backpressuredPipe(() => timeout.clear());
+        // timeout.signal also fails the pipe: a client that stalls without
+        // disconnecting must not park the download, and its queue slot, for ever.
+        const pipe = backpressuredPipe(() => timeout.clear(), 2, timeout.signal);
         try {
             downloader
                 .downloadToStream(pipe.writable)

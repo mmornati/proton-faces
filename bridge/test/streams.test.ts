@@ -65,6 +65,28 @@ describe('backpressuredPipe', () => {
     });
 });
 
+describe('backpressuredPipe deadline', () => {
+    test('an expired deadline releases a writer parked behind a stalled reader', async () => {
+        const deadline = new AbortController();
+        const pipe = backpressuredPipe(undefined, 1, deadline.signal);
+        const written = { n: 0 };
+        // Nobody ever reads: without the deadline this producer never returns.
+        const produced = produce(pipe.writable, 50, written);
+        await tick();
+        expect(written.n).toBe(0);
+        deadline.abort();
+        await expect(produced).rejects.toThrow('stream closed by reader');
+        expect(written.n).toBeLessThan(50);
+        await expect(pipe.readable.getReader().read()).rejects.toThrow('stream deadline exceeded');
+    });
+
+    test('a deadline already expired fails the pipe at once', async () => {
+        const pipe = backpressuredPipe(undefined, 1, AbortSignal.abort());
+        const writer = pipe.writable.getWriter();
+        await expect(writer.write(chunk(1))).rejects.toThrow('stream closed by reader');
+    });
+});
+
 describe('pullThrough', () => {
     function counted(total: number) {
         const state = { pulled: 0, cancelled: false };

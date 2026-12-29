@@ -380,8 +380,13 @@ export interface BackpressuredPipe {
  *
  * When the reader cancels, `onCancel` runs once and every later write rejects,
  * which stops the producer.
+ *
+ * `signal` is the producer's deadline. A reader that stops reading without
+ * disconnecting leaves a write parked for ever; when the signal aborts the
+ * pipe fails, the parked write is released and later writes reject, so the
+ * producer ends and frees whatever it holds (an SDK download slot).
  */
-export function backpressuredPipe(onCancel?: () => void, highWaterMark = 2): BackpressuredPipe {
+export function backpressuredPipe(onCancel?: () => void, highWaterMark = 2, signal?: AbortSignal): BackpressuredPipe {
     let controller!: ReadableStreamDefaultController<Uint8Array>;
     let wake: (() => void) | null = null;
     let settled = false;
@@ -429,6 +434,11 @@ export function backpressuredPipe(onCancel?: () => void, highWaterMark = 2): Bac
         close: finish,
         abort: fail,
     });
+    if (signal) {
+        const onAbort = () => fail(new Error('stream deadline exceeded'));
+        if (signal.aborted) onAbort();
+        else signal.addEventListener('abort', onAbort, { once: true });
+    }
     return { readable, writable, finish, fail };
 }
 
