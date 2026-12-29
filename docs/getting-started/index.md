@@ -18,7 +18,7 @@ All the knobs: `.env`, volumes, single-process mode, local dev, GPU-free hardwar
 
 <div class="pf-card" markdown>
 ### [Demo mode](demo-mode.md)
-Run the full app with **zero Proton credentials**. Bundled CC0 photos, auto-created admin user, no session file needed.
+Run the full app with **zero Proton credentials**. Bundled freely licensed photos, auto-created admin user, no session file needed.
 </div>
 
 <div class="pf-card" markdown>
@@ -33,8 +33,8 @@ How to get the Proton Drive SDK auth session and keep it safe. Required for the 
 | | Minimum | Recommended |
 |---|---|---|
 | CPU | 4 cores | 6+ cores (face detection is CPU-bound) |
-| RAM | 4 GB | 8 GB (InsightFace buffalo_l + CLIP loaded once) |
-| Disk | 2 GB + `~1 KB/photo` of thumbs + a few GB of SQLite | SSD; the data volume grows with your library |
+| RAM | 8 GB, with `UVICORN_WORKERS=1` and a lower `APP_MEM_LIMIT` | 12 GB+. The stock `compose.yml` caps the three containers at 2 + 3 + 6 GB, and each API worker loads its own CLIP session (~0.8 GB) |
+| Disk | 2 GB + thumbnails (a few tens of KB per photo) + the SQLite index + up to 2 GB of full-res image cache (`FULL_CACHE_MAX_MB`) | SSD; the data volume grows with your library |
 | Docker | 20.10+ | Compose v2 |
 | OS | Linux, macOS, Windows (with WSL2) | Linux for production |
 

@@ -1,6 +1,6 @@
 # Demo mode
 
-Proton Faces ships with a **demo mode** that lets you explore every feature of the app without a Proton account, a session file, or any configuration. The bridge container is skipped entirely; in its place, an in-process `DemoBridge` serves a curated fixture of free CC0/Unsplash photos.
+Proton Faces ships with a **demo mode** that lets you explore the app without a Proton account or a session file. The bridge container is not needed; in its place, an in-process `DemoBridge` serves a curated fixture of freely licensed photos.
 
 <div class="pf-banner" markdown>
 **Use demo mode** to evaluate proton-faces, demo the project to others, write end-to-end tests against the API, or just play with the UI without touching your real library.
@@ -9,20 +9,30 @@ Proton Faces ships with a **demo mode** that lets you explore every feature of t
 ## Quick start
 
 ```bash
-docker compose --profile demo up -d
+cp .env.example .env
+# Three secrets are required; compose refuses to start without them.
+for v in BRIDGE_TOKEN INDEXER_TOKEN SIGNING_SECRET; do
+  echo "$v=$(openssl rand -hex 32)" >> .env
+done
+docker compose --profile demo up -d indexer-demo app-demo
 ```
+
+Two things differ from a bare `docker compose --profile demo up -d`:
+
+- **The secrets are still needed.** Compose resolves every `${VAR:?}` in `compose.yml`, including those of the production services, before it starts anything. The demo services themselves ignore `BRIDGE_TOKEN`.
+- **Name the two demo services.** A profile adds services, it does not remove the others: without the names, `proton-bridge`, `indexer` and `app` start too, and `app` and `app-demo` both publish host port 8080.
 
 Open **http://localhost:8080** and sign in with:
 
 - username: `demo`
 - password: `proton-faces`
 
-That's it. The two containers (`indexer-demo` and `app-demo`) come up with `DEMO_MODE=1`, skip the Proton bridge, and load the bundled fixture.
+The two containers (`indexer-demo` and `app-demo`) come up with `DEMO_MODE=1`, never contact a bridge, and load the bundled fixture.
 
 Override the password:
 
 ```bash
-DEMO_ADMIN_PASSWORD=mysecret docker compose --profile demo up -d
+DEMO_ADMIN_PASSWORD=mysecret docker compose --profile demo up -d indexer-demo app-demo
 ```
 
 ## What you get
@@ -31,9 +41,9 @@ The fixture is a small but **representative** library:
 
 | | Count | Source |
 |---|---|---|
-| Faces | 32 | randomuser.me portraits (MIT) |
+| Faces | 72 | Wikimedia Commons portraits (CC0, CC BY or CC BY-SA, per file) |
 | Scenes / objects | 50 | picsum.photos (Unsplash License) |
-| **Total photos** | **82** | |
+| **Total photos** | **122** | |
 | Distinct people clusters | ~8 | HDBSCAN over face embeddings |
 | Cities with markers on the map | 10 | Lille, Paris, Barcelona, Rome, Berlin, Amsterdam, NYC, Tokyo, Lisbon, Edinburgh |
 | Albums | 4 | *Summer 2024*, *Trips*, *Portraits*, *Objects & Scenes* |
@@ -45,14 +55,14 @@ Every demo photo has a real sha1 hash, real capture time, and the right media ty
 
 | Path | Real mode | Demo mode |
 |---|---|---|
-| `proton-bridge` container | Runs and talks to Proton | Skipped (compose profile) |
+| `proton-bridge` container | Runs and talks to Proton | Not used; not started when you name the two demo services |
 | `bridge_client.get_bridge()` | HTTP client to bridge | Returns `DemoBridge` |
 | Timeline / nodes / albums | Fetched from Proton's API | Served from `app/src/demo_assets/fixture.json` |
 | Thumbnails | Downloaded from Proton | Generated locally from `photos/<uid>.jpg` |
 | GPS / place names | From each photo's own EXIF | Injected from the fixture |
 | Multi-user auth | Manual `--create-admin` | Default `demo` admin auto-created on first boot |
 | Binary media endpoints (`/thumb`, `/full`, `/cover`, `/crop`) | Secure by default (bearer token or signed URL) | World-readable — the profile sets `DEMO_ALLOW_PUBLIC_THUMBS=1` so static `<img>` tags work without JS |
-| Admin area (`/api/admin/*`) + self-service password / 2FA | Same as real mode | 404 — the profile sets `DEMO_DISABLE_ADMIN_AREA=1` so shared-credential holders can't reconfigure the demo or change the shared password |
+| Admin area (`/api/admin/*`) + self-service password / 2FA | Same as real mode | 404 — the profile sets `DEMO_DISABLE_ADMIN_AREA=1`, and `DEMO_MODE=1` turns hardening on, which also closes the user-management and backup routes (see [Configuration](../reference/configuration.md#demo-flags)). Shared-credential holders can't reconfigure the demo or change the shared password |
 | Everything else (CLIP, faces, clustering, search) | Same | Same |
 
 The ML pipeline — InsightFace, CLIP, HDBSCAN — runs **exactly** as it does in real mode. The only thing that's different is where the photo bytes come from.
@@ -61,25 +71,22 @@ The ML pipeline — InsightFace, CLIP, HDBSCAN — runs **exactly** as it does i
 
 - `app/src/demo.py` defines a `DemoBridge` class that mirrors the surface of the real `BridgeClient`.
 - `app/src/bridge_client.py::get_bridge()` returns `DemoBridge` when `DEMO_MODE=1` is set.
-- The `demo` compose profile sets `DEMO_MODE=1` on two services (`indexer-demo` and `app-demo`) and excludes `proton-bridge`.
+- The `demo` compose profile adds two services (`indexer-demo` and `app-demo`) with `DEMO_MODE=1`. Neither depends on `proton-bridge`.
 
 You can read the source: [`app/src/demo.py`](https://github.com/mmornati/proton-faces/blob/main/app/src/demo.py).
 
 ## Refreshing the fixture
 
-The fixture is committed to the repo under `app/src/demo_assets/`. To re-fetch it:
+The fixture is committed to the repo under `app/src/demo_assets/`. The scenes come from `scripts/fetch-demo-assets.py` (picsum.photos) and the face portraits from `scripts/rebuild-faces-from-commons.py` (Wikimedia Commons), which replaced the original randomuser.me portraits.
 
-```bash
-python scripts/fetch-demo-assets.py
-```
-
-This pulls new face portraits from randomuser.me and new scenes from picsum.photos. Re-run any time — already-downloaded photos are reused, and the fixture is fully deterministic (RNG seeds are pinned).
+!!! warning "`fetch-demo-assets.py` alone does not reproduce the committed fixture"
+    That script still downloads 32 randomuser.me portraits. Run on its own, it produces the old 82-photo set, not the 122 photos in the repo. `rebuild-faces-from-commons.py` then swaps the faces, but it reads a curated selection from `/tmp/all_faces/` and `/tmp/selection.json` that is not in the repo (see the script's docstring).
 
 To wipe the data volume and start over:
 
 ```bash
 docker compose --profile demo down --volumes
-docker compose --profile demo up -d
+docker compose --profile demo up -d indexer-demo app-demo
 ```
 
 ## Using demo mode with your own code
@@ -104,4 +111,4 @@ These don't affect the UI behavior — every view in the docs site works against
 
 ## Credits
 
-Every photo in the fixture is free for use. See [`app/src/demo_assets/CREDITS.md`](https://github.com/mmornati/proton-faces/blob/main/app/src/demo_assets/CREDITS.md) for the full per-photo attribution.
+Every photo in the fixture is free to use, but not all are CC0: the Commons portraits are CC0, CC BY or CC BY-SA and carry attribution requirements. See [`app/src/demo_assets/CREDITS.md`](https://github.com/mmornati/proton-faces/blob/main/app/src/demo_assets/CREDITS.md) for the full per-photo attribution.

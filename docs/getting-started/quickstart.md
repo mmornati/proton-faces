@@ -3,7 +3,7 @@
 Get from a fresh machine to your **first real search** in ~10 minutes.
 
 !!! tip "Prefer to try it before you install anything?"
-    Run [demo mode](demo-mode.md) first — zero Proton credentials, one command, and you can click through the whole UI against a curated library of 82 CC0 photos. When you're ready for your own library, come back here.
+    Run [demo mode](demo-mode.md) first — zero Proton credentials, one command, and you can click through the whole UI against a curated library of 122 freely licensed photos. When you're ready for your own library, come back here.
 
 ## What you'll do
 
@@ -56,12 +56,21 @@ pass show ch.proton.drive/drive-sdk-cli/auth-session > credentials/auth-session.
 
 ```bash
 cp .env.example .env
+# Three secrets are required; compose refuses to start without them.
+for v in BRIDGE_TOKEN INDEXER_TOKEN SIGNING_SECRET; do
+  echo "$v=$(openssl rand -hex 32)" >> .env
+done
 docker compose up -d
 ```
 
-Prebuilt images are pulled from the GitHub Container Registry, so there's nothing to build. To
-build from source instead: `docker compose up -d --build`. To store data on a specific host
-disk, set `DATA_MOUNT=` (defaults to the named `data` volume).
+`BRIDGE_TOKEN`, `INDEXER_TOKEN` and `SIGNING_SECRET` have no default: `docker compose up` stops
+with `required variable … is missing a value` until all three are set. Keep them; changing
+`SIGNING_SECRET` later also invalidates stored 2FA secrets unless `TOTP_ENCRYPTION_KEY` is set
+(see [Configuration](../reference/configuration.md#auth)).
+
+Prebuilt images are pulled from the GitHub Container Registry, so there's nothing to build
+(`compose.yml` has no `build:` keys). To store data on a specific host disk, set `DATA_MOUNT=`
+(defaults to the named `data` volume).
 
 Within about a minute the app answers on **http://localhost:8080**. The indexer starts
 immediately against your real Proton Drive, is fully resumable, and processes roughly 1–2 s per

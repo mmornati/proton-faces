@@ -10,8 +10,8 @@
 # (src/bridge.ts) plus the pure helpers it shares with the tests (src/rateLimit.ts,
 # src/helpers.ts), and overlay patches on three upstream files (patches/*.ts).
 
-# Base image pinned by digest — oven/bun:1.4 (bun 1.4.2 as of 2026-09-20).
-# Resolve a fresh digest with: docker buildx imagetools inspect oven/bun:1.4
+# Base image pinned by digest — oven/bun:1.5.
+# Resolve a fresh digest with: docker buildx imagetools inspect oven/bun:1.5
 FROM oven/bun:1.5@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8 AS build
 
 ARG SDK_REPO=https://github.com/ProtonDriveApps/sdk.git

@@ -10,7 +10,7 @@ The **Albums** tab shows every album your Proton account has. Each album has a c
 
 - **Click an album** → the photos grid filters to that album.
 - **Album cover** — the newest photo in the album is used; you can override it by starring a different photo and… well, currently you can't. Cover selection is driven by `start_ts`/`end_ts` (albums are sorted by their earliest capture time).
-- **Read-only.** Proton doesn't expose album-mutation endpoints, so you create and edit albums on Proton directly. The bridge syncs the album list every `SYNC_INTERVAL` (5 min default).
+- **Read-only.** Proton doesn't expose album-mutation endpoints, so you create and edit albums on Proton directly. The bridge syncs the album list every `SYNC_INTERVAL` (10 min with the stock `compose.yml`).
 
 ### API
 

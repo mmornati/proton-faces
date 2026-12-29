@@ -48,7 +48,7 @@ In `DATA_DIR/index.sqlite3`, as a 512-float32 BLOB per face. Same for CLIP embed
 
 ### What is demo mode?
 
-A built-in mode that replaces the Proton bridge with a fixture of 82 CC0/Unsplash photos. Lets you try the app without a Proton account. See the [demo-mode guide](../getting-started/demo-mode.md).
+A built-in mode that replaces the Proton bridge with a fixture of 122 freely licensed photos (Wikimedia Commons portraits and Unsplash scenes). Lets you try the app without a Proton account. See the [demo-mode guide](../getting-started/demo-mode.md).
 
 ### Does demo mode touch my real Proton account?
 
@@ -74,7 +74,7 @@ You can lower `SYNC_LIMIT` for testing or `WORKERS` for low-resource boxes.
 
 ### My photos are stuck in `pending`. What do I do?
 
-Wait — the sync runs every `SYNC_INTERVAL` (5 min default). If it's been hours, check `docker compose logs indexer` for errors. A common cause is the bridge session expiring; export a new one and `docker compose restart proton-bridge`.
+Wait — the sync runs every `SYNC_INTERVAL` (10 min with the stock `compose.yml`). If it's been hours, check `docker compose logs indexer` for errors. A common cause is the bridge session expiring; export a new one and `docker compose restart proton-bridge`.
 
 ### My CPU is pegged. How do I reduce load?
 

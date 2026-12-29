@@ -46,7 +46,7 @@ only component that ever talks to Proton is a strictly **read-only** bridge.
 | 📝 **Free-text search** | Zero-shot CLIP — type *"dog"*, *"car"*, *"beach"*, *"Lille"* | ✅ |
 | 📱 **iPhone (HEIC) photos** | Proton serves no preview → we decode the full-res file locally and generate our own thumbnail | ✅ |
 | 🗺️ **Unassigned queue** | Review faces that didn't cluster yet and name them in bulk | ✅ |
-| 🎥 **Videos** | Detected and indexed, hidden from photo grids (no preview available) | ✅ |
+| 🎥 **Videos** | Detected and indexed with a poster frame; played in the viewer, streamed from Proton | ✅ |
 | 🔐 **2FA (TOTP)** | Optional per-user two-factor auth with any authenticator app | ✅ |
 | 🖼️ **Person cover photos** | Pick which face-crop is the "main photo" on each People card | ✅ |
 | 🔀 **Suggested merges** | Review-and-select UX for merging look-alike person clusters | ✅ |
@@ -76,6 +76,10 @@ scripts/export-session.sh    # writes credentials/auth-session.json
 
 ```bash
 cp .env.example .env
+# Three secrets are required; compose refuses to start without them.
+for v in BRIDGE_TOKEN INDEXER_TOKEN SIGNING_SECRET; do
+  echo "$v=$(openssl rand -hex 32)" >> .env
+done
 ```
 
 ### 3. Start
@@ -85,8 +89,8 @@ docker compose up -d
 ```
 
 Prebuilt images are published to the GitHub Container Registry, so `docker compose up` pulls
-them — no building on the server. To build from source instead, use
-`docker compose up -d --build`.
+them — no building on the server. `compose.yml` has no `build:` keys; the images are built by
+CI from `app/Dockerfile` and `bridge/Dockerfile`.
 
 ### 4. Create your admin account
 
@@ -109,13 +113,20 @@ resumable — the web UI becomes useful right away as results stream in.
 ## 🛝 Try the demo
 
 ```bash
-docker compose --profile demo up -d
+cp .env.example .env
+# Three secrets are required; compose refuses to start without them.
+for v in BRIDGE_TOKEN INDEXER_TOKEN SIGNING_SECRET; do
+  echo "$v=$(openssl rand -hex 32)" >> .env
+done
+docker compose --profile demo up -d indexer-demo app-demo
 ```
 
-No Proton account, no session file, no setup. Sign in at http://localhost:8080 with `demo` / `proton-faces`.
-The app loads a fixture of 82 CC0 photos (32 face portraits + 50 picsum scenes) — every feature
-of the real app works against it, including face clustering, places, search-by-example, and the
-admin area. Override the password with `DEMO_ADMIN_PASSWORD=...`. See the
+No Proton account and no session file. Name the two demo services as shown: the profile alone
+would also start the production services, which publish the same port. Sign in at
+http://localhost:8080 with `demo` / `proton-faces`. The app loads a fixture of 122 freely
+licensed photos (72 face portraits from Wikimedia Commons + 50 picsum scenes) — face clustering,
+places and search-by-example all work against it. The admin area and the password / 2FA
+settings are switched off in the demo profile. Override the password with `DEMO_ADMIN_PASSWORD=...`. See the
 [demo-mode guide](https://mmornati.github.io/proton-faces/docs/getting-started/demo-mode/) for details.
 
 ---
@@ -132,9 +143,10 @@ admin area. Override the password with `DEMO_ADMIN_PASSWORD=...`. See the
   reverse-geocoding for places.
 - **SQLite is the only datastore.** The `indexer` and `app` containers share the index via WAL
   mode + a 30 s busy_timeout and per-row atomic claims — no extra coordination needed.
-- **Nothing is ever written back to Proton.** Only a small 512px WebP thumbnail per photo is
-  kept on disk; full-resolution originals stream live from Proton on demand and are never
-  persisted.
+- **Nothing is ever written back to Proton.** A small 512px WebP thumbnail per photo is kept
+  on disk. Full-resolution originals stream from Proton on demand; images you open are then
+  kept in a local cache capped at 2 GB (`FULL_CACHE_MAX_MB`, `0` turns it off). Videos are
+  never cached.
 - **Safe by default.** Binary photo endpoints require a bearer token or signed URL, bcrypt cost
   12, refresh tokens rotate, login is rate-limited, and every container drops Linux
   capabilities.
@@ -178,7 +190,9 @@ mkdocs serve         # http://127.0.0.1:8000
 - **No telemetry, no cloud APIs.** The only network calls go to Proton's servers.
 - All ML models run **locally** (ONNX Runtime + CLIP on CPU, no GPU required).
 - The bridge is strictly **read-only** against Proton.
-- The only files ever kept are the small thumbnails and the index databases in `DATA_DIR`.
+- Everything kept on disk lives in `DATA_DIR`: thumbnails, face crops, the index databases,
+  and a capped cache of the full-resolution images you opened (`FULL_CACHE_MAX_MB`). See
+  [what is stored](https://mmornati.github.io/proton-faces/docs/reference/security-privacy/).
 
 ---
 

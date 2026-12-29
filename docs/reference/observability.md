@@ -24,12 +24,12 @@ Use the collector's **HTTP** port (4318 by convention). The gRPC port (4317) wil
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | unset (off) | Base URL of the collector's OTLP/HTTP receiver. |
 | `OTEL_SDK_DISABLED` | `false` | `true` turns export off even with an endpoint set. |
 | `OTEL_METRIC_EXPORT_INTERVAL` | `60000` | Export interval in milliseconds. |
-| `OTEL_EXPORTER_OTLP_TIMEOUT` | `10000` | Timeout per export in milliseconds. |
-| `OTEL_EXPORTER_OTLP_HEADERS` | unset | Extra headers, such as an auth token for the collector. |
-| `OTEL_SERVICE_NAME` | per process | Overrides `service.name`. Leave it unset unless each container gets its own value, or the two processes share one name. |
-| `OTEL_RESOURCE_ATTRIBUTES` | unset | Extra resource attributes, such as `deployment.environment=home`. |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` (override file) | `10000` | Timeout per export in milliseconds. |
+| `OTEL_EXPORTER_OTLP_HEADERS` (override file) | unset | Extra headers, such as an auth token for the collector. |
+| `OTEL_SERVICE_NAME` (override file) | per process | Overrides `service.name`. Leave it unset unless each container gets its own value, or the two processes share one name. |
+| `OTEL_RESOURCE_ATTRIBUTES` (override file) | unset | Extra resource attributes, such as `deployment.environment=home`. |
 
-The other standard `OTEL_*` exporter variables work too, because the SDK reads them itself.
+The other standard `OTEL_*` exporter variables work too, because the SDK reads them itself. The stock `compose.yml` passes only the first three to the containers: the ones marked *override file*, and any other `OTEL_*` variable, must be added to the `environment:` of `app` and `indexer` in a `compose.override.yml` (see [Configuration → Where to set things](configuration.md#where-to-set-things)).
 
 `service.name` is `proton-faces-app` or `proton-faces-indexer`. `service.instance.id` is the process id, so sibling uvicorn workers keep separate series and a restart adds none.
 
@@ -43,7 +43,7 @@ Durations are histograms in seconds. A histogram already carries the request or 
 |--------|------|------------|---------|
 | `proton_faces.http.request.duration` | histogram | `http.request.method`, `http.route`, `http.response.status_class` | Request count and duration, measured up to the last body byte. |
 | `proton_faces.search.duration` | histogram | `search.type` (`text`, `face`), `search.phase` (`embed`, `match`) | Time to embed the query and to match it. Failed searches are not recorded. |
-| `proton_faces.model.load.duration` | histogram | `model` (`clip`, `insightface`) | Model load time, once per process. Also emitted by the indexer. |
+| `proton_faces.model.load.duration` | histogram | `model` (`clip_vision`, `clip_text`, `clip_text_multilingual`, `siglip2_vision`, `siglip2_text`, `insightface`, `ocr`) | Model load time, once per process. Also emitted by the indexer. |
 
 `http.route` is the route template, such as `/api/photos/{uid}/thumb`. Static files and unmatched paths are all `other`.
 
@@ -55,7 +55,7 @@ Durations are histograms in seconds. A histogram already carries the request or 
 | `proton_faces.indexer.photo.duration` | histogram | `outcome` | Recognition time per photo, including its share of a CLIP batch. |
 | `proton_faces.indexer.errors` | counter | `stage` (`download`, `download_transient`, `thumbnail`, `decode`, `process`, `worker`, `fullres`) | Pipeline errors. `download_transient` is the bridge answering 429/5xx, so it also shows upstream rate limiting. |
 | `proton_faces.indexer.queue.depth` | gauge | `queue` (`pending`, `fullres_backoff`) | In-memory queues only. The photo backlog by status is in `/api/status`. |
-| `proton_faces.indexer.thread.alive` | gauge | `thread` (`sync`, `downloader`, `fullres`, `cluster`, `gps`, `albums`, `sidecar`, `worker`) | Live threads per role; `worker` counts all workers. Alert on `0`. |
+| `proton_faces.indexer.thread.alive` | gauge | `thread` (`sync`, `downloader`, `fullres`, `cluster`, `gps`, `albums`, `sidecar`, `clip-backfill`, `ocr`, `worker`) | Live threads per role; `worker` counts all workers. Alert on `0`. |
 | `proton_faces.indexer.job.duration` | histogram | `job`, `outcome` (`ok`, `error`, `transient`) | Run time per job, without pacing sleeps. |
 | `proton_faces.indexer.job.failures` | counter | `job`, `kind` (`error`, `transient`) | Failed runs. |
 | `proton_faces.indexer.job.last_run` | gauge | `job` | Unix time of the last finished run, whatever its outcome. |
