@@ -6,6 +6,10 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 
 ## Unreleased
 
+## 1.9.1 — 2026-12-29
+
+Highlights: the fixes from a security and stability audit. No new feature.
+
 ### Security
 
 - The demo profile no longer shares the production data volume: the demo fixture and its `demo` admin account (public password) could end up in a real index.
