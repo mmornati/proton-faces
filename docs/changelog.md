@@ -8,7 +8,14 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 
 ### Security
 
+- The demo profile no longer shares the production data volume: the demo fixture and its `demo` admin account (public password) could end up in a real index.
+- `POST /api/people/{id}/merge_all` accepts at most 500 `source_ids`; list offsets are capped; an integer beyond 64 bits answers `400` instead of `500`.
+- JSON fields of the wrong type (a list where a string is expected) answer `400` instead of `500` on the user-management and people routes.
 - `POST /api/search/face`: the request body is now capped before authentication (file limit + 64 KB of multipart framing). An anonymous client could previously make the app spool an arbitrarily large upload to disk before getting its `401`.
+
+### Upgrade notes
+
+- The demo services now store their data in a volume of their own (`demo-data`, or `DEMO_DATA_MOUNT`). An existing local demo starts from the fixture again; its old data is still in the `data` volume. If you ran the demo and a real library on the same volume, delete the `demo` user from the admin area.
 
 ### Fixed
 

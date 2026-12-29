@@ -103,6 +103,11 @@ def _is_status_token(request: Request) -> bool:
 # that legitimately need more (map markers) pass their own `max_limit`.
 
 LIST_MAX_LIMIT = 500
+# Deepest page an offset may reach. Deep paging goes through the keyset cursor;
+# an unbounded offset only buys a full index walk (or a 64-bit overflow).
+LIST_MAX_OFFSET = 1_000_000
+# For the routes that emulate an offset by fetching limit + offset rows.
+OVERFETCH_MAX_OFFSET = 10_000
 THRESHOLD_MIN = 0.2
 
 
@@ -112,8 +117,25 @@ def _clamp_limit(limit: int, default: int = 200, max_limit: int = LIST_MAX_LIMIT
     return min(limit, max_limit)
 
 
-def _clamp_offset(offset: int) -> int:
-    return max(0, offset or 0)
+def _require_types(body: dict, fields: dict[str, type]) -> None:
+    """400 when a present, non-null field of a JSON body has the wrong type.
+
+    Route bodies are plain dicts, so a list where a string is expected used
+    to surface as a 500 from deep inside the handler.
+    """
+    for name, kind in fields.items():
+        value = body.get(name)
+        if value is None:
+            continue
+        if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
+            raise HTTPException(400, f"{name} must be a {_TYPE_NAMES.get(kind, kind.__name__)}")
+
+
+_TYPE_NAMES = {str: "string", bool: "boolean", int: "integer", list: "list", dict: "object"}
+
+
+def _clamp_offset(offset: int, max_offset: int = LIST_MAX_OFFSET) -> int:
+    return min(max(0, offset or 0), max_offset)
 
 
 def _clamp_threshold(value, default: float = 0.40) -> float:

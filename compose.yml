@@ -326,8 +326,9 @@ services:
   # demo services only. Name them: the profile alone ADDS them to the three
   # services above, and `app` and `app-demo` then publish the same host port.
   # The demo services replace the bridge with a local fixture (see
-  # app/src/demo.py). Use this to explore the UI without a real Proton
-  # account. Default credentials: demo / proton-faces. The `:?` variables
+  # app/src/demo.py) and keep their data in their own `demo-data` volume
+  # (DEMO_DATA_MOUNT), never in the production one. Use this to explore the
+  # UI without a real Proton account. Default credentials: demo / proton-faces. The `:?` variables
   # above (BRIDGE_TOKEN, INDEXER_TOKEN, SIGNING_SECRET) must still be set,
   # because compose resolves the whole file.
   indexer-demo:
@@ -343,7 +344,9 @@ services:
     cpus: "2.0"
     command: ["python", "indexer_main.py"]
     volumes:
-      - ${DATA_MOUNT:-data}:/data
+      # Own volume, never the production `data` one: the demo writes its
+      # fixture and a `demo` admin with a public password into the index.
+      - ${DEMO_DATA_MOUNT:-demo-data}:/data
     environment:
       - DEMO_MODE=1
       - BRIDGE_URL=http://127.0.0.1:1  # unused in demo mode; set so config.py never resolves it
@@ -396,7 +399,9 @@ services:
     ports:
       - "${PORT:-8080}:8080"
     volumes:
-      - ${DATA_MOUNT:-data}:/data
+      # Own volume, never the production `data` one: the demo writes its
+      # fixture and a `demo` admin with a public password into the index.
+      - ${DEMO_DATA_MOUNT:-demo-data}:/data
     environment:
       - DEMO_MODE=1
       - BRIDGE_URL=http://127.0.0.1:1
@@ -433,6 +438,7 @@ services:
 
 volumes:
   data:
+  demo-data:
   bridge-gnupg:
   bridge-pass-store:
 

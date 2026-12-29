@@ -11,7 +11,8 @@ Authentication is via `Authorization: Bearer <token>`. Get a token from `POST /a
 - Photo `uid` is a string (Proton's node uid).
 - Person `id` is an integer (SQLite autoincrement).
 - Errors are `{"detail": "<message>"}` with the appropriate HTTP status.
-- List routes clamp `limit` (default 200, maximum 500 unless stated) and similarity `threshold` values (minimum 0.2).
+- List routes clamp `limit` (default 200, maximum 500 unless stated), `offset` (maximum 1,000,000; 10,000 on `/api/faces/unassigned` and `/api/people/{id}/faces`) and similarity `threshold` values (minimum 0.2). Use the `cursor` of `/api/photos` for deep paging.
+- An integer beyond 64 bits, in a path, a query string or a body, answers `400 integer out of range`.
 - JSON bodies are capped at `MAX_JSON_BODY_BYTES` (256 KB); larger ones get `413`.
 - The interactive OpenAPI pages (`/docs`, `/redoc`, `/openapi.json`) are off unless `EXPOSE_API_DOCS=1`.
 
@@ -104,7 +105,7 @@ Authentication is via `Authorization: Bearer <token>`. Get a token from `POST /a
 | POST | `/api/people/{id}/name` | write | Rename (auto-merges if name exists, and then returns `undo_id`) |
 | PUT | `/api/people/{id}/aliases` | write | Replace a named person's other names `{aliases: [...]}` (20 at most) |
 | POST | `/api/people/{src}/merge` | write | Explicit merge `{target_id}`; returns `undo_id` |
-| POST | `/api/people/{id}/merge_all` | write | Merge the people in `{source_ids: [...]}` into `{id}`; returns `merged_count` and `undo_id` |
+| POST | `/api/people/{id}/merge_all` | write | Merge the people in `{source_ids: [...]}` (500 at most) into `{id}`; returns `merged_count` and `undo_id` |
 | POST | `/api/people/{id}/merge_all_similar` | write | Merge every person similar to `{id}`: `{threshold?, max_sources?, dry_run?}`. `max_sources` is capped at 500; `dry_run: true` returns the candidate count without merging |
 | GET | `/api/people/merges?limit=20` | read | Merges of the last 30 days that can be undone |
 | POST | `/api/people/merges/{id}/undo` | write | Undo a merge; `409` when it can no longer be undone |

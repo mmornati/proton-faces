@@ -3227,6 +3227,68 @@ class TestSecurityRegressions:
                         headers=headers)
         assert r.status_code == 413
 
+    def test_huge_offset_is_clamped_not_500(self, tmp_db, monkeypatch, password_hash):
+        # A-05: an offset past 64 bits used to reach SQLite and raise OverflowError.
+        monkeypatch.setattr(bridge_client, "_bridge", FakeBridge())
+        _seed_user(password_hash=password_hash)
+        _seed_done_photo("p1")
+        pid = store.create_person("Ann", "p1")
+        _seed_face("p1", person_id=pid)
+        huge = 10**30
+        with TestClient(api.app, raise_server_exceptions=False) as c:
+            headers = _bearer(c)
+            for path in ("/api/photos", "/api/people", "/api/faces/unassigned", f"/api/people/{pid}/faces",
+                         f"/api/people/{pid}/photos", "/api/photos/archived", "/api/people/suggested-merges",
+                         f"/api/people/{pid}/similar"):
+                r = c.get(f"{path}?offset={huge}&limit={huge}", headers=headers)
+                assert r.status_code < 500, (path, r.status_code, r.text[:200])
+
+    def test_clamp_offset_bounds(self):
+        assert api._clamp_offset(-5) == 0
+        assert api._clamp_offset(None) == 0
+        assert api._clamp_offset(10**30) == api.LIST_MAX_OFFSET
+        assert api._clamp_offset(10**30, api.OVERFETCH_MAX_OFFSET) == api.OVERFETCH_MAX_OFFSET
+
+    def test_out_of_range_integer_is_400(self, tmp_db, monkeypatch, password_hash):
+        monkeypatch.setattr(bridge_client, "_bridge", FakeBridge())
+        _seed_user(password_hash=password_hash)
+        huge = 10**30
+        with TestClient(api.app, raise_server_exceptions=False) as c:
+            headers = _bearer(c)
+            for path in (f"/api/people/{huge}/photos", f"/api/people/{huge}/faces", f"/api/faces/{huge}/suggest",
+                         f"/api/photos?before={huge}", f"/api/people/{huge}/map"):
+                r = c.get(path, headers=headers)
+                assert r.status_code < 500, (path, r.status_code, r.text[:200])
+            r = c.delete(f"/api/admin/users/{huge}", headers=headers)
+            assert r.status_code < 500
+
+    def test_merge_all_caps_source_ids(self, client, password_hash):
+        # A-05: an explicit id list is capped like merge_all_similar.
+        import api_routes_people
+        _seed_user(password_hash=password_hash)
+        _seed_done_photo("p1")
+        target = store.create_person("Ann", "p1")
+        headers = _bearer(client)
+        too_many = list(range(1000, 1000 + api_routes_people.MERGE_ALL_MAX_SOURCES + 1))
+        r = client.post(f"/api/people/{target}/merge_all", json={"source_ids": too_many}, headers=headers)
+        assert r.status_code == 400
+        assert "at most" in r.json()["detail"]
+
+    def test_merge_all_ignores_boolean_ids(self, client, password_hash):
+        # True == 1 in Python: a boolean must not select person 1.
+        _seed_user(password_hash=password_hash)
+        _seed_done_photo("p1")
+        first = store.create_person("Ann", "p1")
+        _seed_face("p1", person_id=first)
+        target = store.create_person("Bob", "p1")
+        _seed_face("p1", person_id=target)
+        assert first == 1
+        headers = _bearer(client)
+        r = client.post(f"/api/people/{target}/merge_all", json={"source_ids": [True]}, headers=headers)
+        assert r.status_code == 200
+        assert r.json()["merged_count"] == 0
+        assert store.get_person(first) is not None
+
     def test_face_search_route_runs_on_threadpool(self):
         import inspect
 
@@ -4016,3 +4078,60 @@ class TestPersonAliases:
         undo = client.post(f"/api/people/merges/{r.json()['undo_id']}/undo", headers=_bearer(client))
         assert undo.status_code == 200
         assert store.people_aliases() == {keep: ["Mamie"], gone: ["Mamie", "Nana"]}
+
+
+_WRONG_TYPES = [1, 1.5, True, [1], ["x"], {"a": 1}, "x", "", None, 10**30, -1]
+
+_BODY_ROUTES = [
+    ("post", "/api/admin/users", ["username", "display_name", "password", "role"]),
+    ("patch", "/api/admin/users/2", ["display_name", "role", "disabled", "password"]),
+    ("post", "/api/admin/backups/prune", ["keep"]),
+    ("put", "/api/admin/schedule", ["enabled", "hour", "minute", "keep"]),
+    ("post", "/api/admin/people/prune-small", ["min_photos", "dry_run"]),
+    ("post", "/api/auth/login", ["username", "password"]),
+    ("post", "/api/auth/2fa/verify", ["pending_token", "code"]),
+    ("post", "/api/auth/2fa/setup", ["password"]),
+    ("post", "/api/auth/2fa/confirm", ["code"]),
+    ("post", "/api/auth/2fa/disable", ["code", "password"]),
+    ("post", "/api/auth/refresh", ["refresh_token"]),
+    ("post", "/api/auth/password", ["current_password", "new_password"]),
+    ("post", "/api/sign", ["paths", "ttl"]),
+    ("post", "/api/people/1/cover", ["face_id"]),
+    ("post", "/api/faces/1/person", ["person_id", "name"]),
+    ("post", "/api/people/1/name", ["name"]),
+    ("put", "/api/people/1/aliases", ["aliases"]),
+    ("post", "/api/people/1/merge", ["target_id"]),
+    ("post", "/api/people/1/split", ["face_ids", "name"]),
+    ("post", "/api/people/1/merge_all", ["source_ids"]),
+    ("post", "/api/people/1/merge_all_similar", ["threshold", "max_sources", "dry_run"]),
+    ("post", "/api/people/1/reject", ["source_ids"]),
+    ("patch", "/api/photos/p1", ["favorited", "archived", "hidden"]),
+    ("post", "/api/photos/bulk", ["uids", "favorited", "archived", "add_tags", "remove_tags"]),
+    ("put", "/api/photos/p1/tags", ["tags"]),
+    ("post", "/api/searches", ["name", "query"]),
+]
+
+
+class TestBodyTypeRobustness:
+    """A JSON field of the wrong type is a client error, never a 500."""
+
+    def test_wrong_typed_fields_never_500(self, tmp_db, monkeypatch, password_hash):
+        monkeypatch.setattr(bridge_client, "_bridge", FakeBridge())
+        _seed_user(password_hash=password_hash)
+        _seed_user("bob", role="read", password_hash=password_hash)
+        _seed_done_photo("p1")
+        for name in ("Ann", None):
+            pid = store.create_person(name, "p1")
+            _seed_face("p1", person_id=pid)
+        failures = []
+        with TestClient(api.app, raise_server_exceptions=False) as c:
+            headers = _bearer(c)
+            for method, path, keys in _BODY_ROUTES:
+                bodies = [{k: v} for k in keys for v in _WRONG_TYPES]
+                bodies += [{k: v for k in keys} for v in _WRONG_TYPES]
+                bodies += [[], "x", 1, None]
+                for body in bodies:
+                    r = getattr(c, method)(path, json=body, headers=headers)
+                    if r.status_code >= 500:
+                        failures.append(f"{method} {path} {body!r}"[:90])
+        assert not failures, f"{len(failures)} server errors, e.g. {failures[:40]}"

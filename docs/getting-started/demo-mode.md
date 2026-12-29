@@ -22,6 +22,8 @@ Two things differ from a bare `docker compose --profile demo up -d`:
 - **The secrets are still needed.** Compose resolves every `${VAR:?}` in `compose.yml`, including those of the production services, before it starts anything. The demo services themselves ignore `BRIDGE_TOKEN`.
 - **Name the two demo services.** A profile adds services, it does not remove the others: without the names, `proton-bridge`, `indexer` and `app` start too, and `app` and `app-demo` both publish host port 8080.
 
+The demo keeps its index, thumbnails and its `demo` admin account in its own volume, `demo-data` (`DEMO_DATA_MOUNT`), separate from the production `data` volume. Demo photos and the publicly known demo password therefore never end up in a real library, even if both sets of services are started.
+
 Open **http://localhost:8080** and sign in with:
 
 - username: `demo`
@@ -82,7 +84,7 @@ The fixture is committed to the repo under `app/src/demo_assets/`. The scenes co
 !!! warning "`fetch-demo-assets.py` alone does not reproduce the committed fixture"
     That script still downloads 32 randomuser.me portraits. Run on its own, it produces the old 82-photo set, not the 122 photos in the repo. `rebuild-faces-from-commons.py` then swaps the faces, but it reads a curated selection from `/tmp/all_faces/` and `/tmp/selection.json` that is not in the repo (see the script's docstring).
 
-To wipe the data volume and start over:
+To wipe the demo volume and start over (`down --volumes` removes **every** volume of the project, the production `data` volume included — on a machine that also holds a real library, run `docker volume rm proton-faces_demo-data` instead):
 
 ```bash
 docker compose --profile demo down --volumes

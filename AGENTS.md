@@ -125,7 +125,7 @@ These come from `SECURITY_HARDENING.md` (the F-01…F-14 fix matrix). Each is al
 | **A-02** | `/api/status` `config` needs a **valid** access token (`_bearer_is_valid`), not just a bearer header. `STATUS_TOKEN` (monitoring) opens the rest of `/api/status`, never `config`, and no other route. | `app/src/api_common.py::_bearer_is_valid` |
 | **A-03** | Metadata panel values are escaped unless explicitly marked as pre-built pill HTML. `test_metadata_panel_escapes_values` is the guard. | `app/src/static/app.js` (`loadPhotoMeta`) |
 | **A-04** | Bridge auth fails closed: `BRIDGE_TOKEN` is `:?`-required in compose and the bridge exits on an empty token unless loopback or `BRIDGE_AUTH_DISABLED=1`. | `bridge/src/bridge.ts::isAuthorized`, `compose.yml` |
-| **A-05** | Every list route clamps `limit`/`offset` (`_clamp_limit`), every similarity threshold goes through `_clamp_threshold`, bulk merges are capped (`MERGE_ALL_MAX_SOURCES`). | `app/src/api_common.py` |
+| **A-05** | Every list route clamps `limit`/`offset` (`_clamp_limit`), every similarity threshold goes through `_clamp_threshold`, bulk merges are capped (`MERGE_ALL_MAX_SOURCES`, for `merge_all` and `merge_all_similar`), offsets are capped by `_clamp_offset` (`LIST_MAX_OFFSET`). | `app/src/api_common.py`, `app/src/api_routes_people.py` |
 
 Additional invariants not on the F-list but enforced by code:
 

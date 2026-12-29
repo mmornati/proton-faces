@@ -99,7 +99,7 @@ def api_people_faces(person_id: int, limit: int = 200, offset: int = 0,
     """
     from store import faces_for_person
     limit = api._clamp_limit(limit)
-    offset = api._clamp_offset(offset)
+    offset = api._clamp_offset(offset, api.OVERFETCH_MAX_OFFSET)
     person = get_person(person_id)
     if person is None:
         raise HTTPException(404, "person not found")
@@ -141,7 +141,7 @@ def api_set_person_cover(person_id: int, body: dict = Body(...),
 def api_unassigned_faces(limit: int = 200, offset: int = 0):
     """List faces that have not been assigned to a person."""
     limit = api._clamp_limit(limit)
-    offset = api._clamp_offset(offset)
+    offset = api._clamp_offset(offset, api.OVERFETCH_MAX_OFFSET)
     # unassigned_faces has no offset support at the store layer; see the
     # comment in api_people_faces above for why we over-fetch instead of
     # slicing a `limit`-sized result.
@@ -216,6 +216,7 @@ def api_assign_face(face_id: int, body: dict = Body(...),
     """Assign a face to an existing person (person_id) or create a new named person (name).
     When creating by name, merge into an existing person with the same name.
     Propagates the assignment to similar unassigned faces."""
+    api._require_types(body, {"person_id": int, "name": str})
     person_id = body.get("person_id")
     name = (body.get("name") or "").strip()
     if person_id is None and not name:
@@ -278,6 +279,7 @@ def api_unassign_face(face_id: int,
 def api_rename_person(person_id: int, body: dict = Body(...),
                        user: CurrentUser = Depends(require_role("write"))):
     """Rename a person. If another person already has that name, merge instead."""
+    api._require_types(body, {"name": str})
     name = (body.get("name") or "").strip()
     if not name:
         raise HTTPException(400, "name required")
@@ -459,13 +461,15 @@ def api_merge_all(target_id: int, body: dict = Body(default={}),
     source_ids = body.get("source_ids")
     if not isinstance(source_ids, list) or not source_ids:
         raise HTTPException(400, "source_ids list required")
+    if len(source_ids) > MERGE_ALL_MAX_SOURCES:
+        raise HTTPException(400, f"at most {MERGE_ALL_MAX_SOURCES} source_ids per request")
     target = get_person(target_id)
     if target is None:
         raise HTTPException(404, "target person not found")
     seen: set[int] = set()
     ids: list[int] = []
     for sid in source_ids:
-        if not isinstance(sid, int) or sid == target_id or sid in seen:
+        if type(sid) is not int or sid == target_id or sid in seen:
             continue
         seen.add(sid)
         ids.append(sid)
