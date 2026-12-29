@@ -94,10 +94,11 @@ _FIXTURE_CACHE: dict | None = None
 # --- Response object that mimics httpx.Response for full_photo -----------
 
 class _BytesResponse:
-    """Mimics the bits of `httpx.Response` that `indexer._fullres_loop` uses.
+    """Mimics the bits of `httpx.Response` that the callers of `full_photo` use.
 
-    `iter_bytes`, `raise_for_status`, `close`, `status_code`, `headers`.
-    Sufficient for the indexer to consume; full API compatibility isn't required.
+    Sync side (`indexer._fullres_loop`): `iter_bytes`, `raise_for_status`,
+    `close`. Async side (`api_common._serve_full`): `aiter_bytes`, `aclose`.
+    Plus `status_code` and `headers`. Full API compatibility isn't required.
     """
     def __init__(self, data: bytes, media_type: str = "image/jpeg") -> None:
         self._data = data
@@ -115,6 +116,13 @@ class _BytesResponse:
 
     def close(self) -> None:
         self._closed = True
+
+    async def aiter_bytes(self, chunk_size: int = 65536):
+        for chunk in self.iter_bytes(chunk_size):
+            yield chunk
+
+    async def aclose(self) -> None:
+        self.close()
 
 
 # --- DemoBridge ------------------------------------------------------------

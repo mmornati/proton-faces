@@ -40,7 +40,7 @@ import { mkdir, open, readdir, rename, stat, unlink, writeFile } from 'node:fs/p
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { createRateLimiter, extractRetryAfter, noteRetryAfterIfPresent, RateLimitQueueFullError, type TokenBucket, upstreamUnavailableRetryAfter } from './rateLimit';
-import { BRIDGE_APP_VERSION, CACHE_FILE_GLOB, classifyMediaType, clearCacheFiles, type DriveEventLike, exceedsVideoTempCap, headResponseHeaders, isValidEventId, isValidUid, MAX_UID_BATCH, nodeToJson, parseJsonBody, parseRange, sanitizedErrorBody, STALE_WORK_FILE_GLOB, summarizeEvents, sweepStaleWorkFiles, tagNames, withTimeoutSignal } from './helpers';
+import { backpressuredPipe, BRIDGE_APP_VERSION, CACHE_FILE_GLOB, classifyMediaType, clearCacheFiles, type DriveEventLike, exceedsVideoTempCap, headResponseHeaders, isValidEventId, isValidUid, MAX_UID_BATCH, nodeToJson, parseJsonBody, parseRange, pullThrough, sanitizedErrorBody, STALE_WORK_FILE_GLOB, summarizeEvents, sweepStaleWorkFiles, tagNames, withTimeoutSignal } from './helpers';
 
 const PORT = Number(process.env.PORT ?? 8090);
 const BRIDGE_HOST = process.env.BRIDGE_HOST ?? '0.0.0.0';
@@ -530,39 +530,25 @@ async function streamFullPhoto(ctx: Awaited<ReturnType<typeof init>>, limiter: T
         // can differ from the actually-decrypted byte count, and a mismatched
         // Content-Length makes clients think the stream was truncated. Chunked
         // transfer avoids that.
-        const stream = new ReadableStream<Uint8Array>({
-            async start(controller) {
-                const writable = new WritableStream<Uint8Array>({
-                    write(chunk) {
-                        controller.enqueue(chunk);
-                    },
-                    close() {
-                        controller.close();
-                    },
-                    abort(err) {
-                        controller.error(err);
-                    },
-                });
-
-                try {
-                    const dlController = downloader.downloadToStream(writable);
-                    await dlController.completion();
-                    controller.close();
-                } catch (err) {
-                    controller.error(err);
-                } finally {
-                    timeout.clear();
-                }
-            },
-            cancel() {
-                // The client disconnected (e.g. browser abandoned an <img> load
-                // while scrolling fast through the grid). The download is already
-                // aborted via request.signal → timeout.signal → getFileDownloader,
-                // but the cancel handler is a belt-and-suspenders guard in case
-                // the stream is cancelled through other paths.
-                timeout.clear();
-            },
-        });
+        // The pipe holds the SDK download back to the client's read speed;
+        // an unbounded enqueue() here used to buffer the whole file in RAM
+        // whenever the client was slower than Proton.
+        //
+        // The download is already aborted on client disconnect via
+        // request.signal → timeout.signal → getFileDownloader; the cancel
+        // hook is a belt-and-suspenders guard for other cancel paths.
+        const pipe = backpressuredPipe(() => timeout.clear());
+        try {
+            downloader
+                .downloadToStream(pipe.writable)
+                .completion()
+                .then(pipe.finish, pipe.fail)
+                .finally(() => timeout.clear());
+        } catch (err) {
+            timeout.clear();
+            pipe.fail(err);
+        }
+        const stream = pipe.readable;
 
         return new Response(stream, {
             headers: {
@@ -600,8 +586,11 @@ async function streamFullPhoto(ctx: Awaited<ReturnType<typeof init>>, limiter: T
         // from leaking and starving every /photo/{uid}/full request.
         const sink = Bun.file(tmp).writer();
         const writable = new WritableStream<Uint8Array>({
-            write(chunk) {
-                sink.write(chunk);
+            async write(chunk) {
+                // Awaited: FileSink.write() returns a promise once its buffer
+                // is full, and ignoring it lets a fast download pile up in
+                // RAM ahead of a slow disk.
+                await sink.write(chunk);
             },
             close() {
                 sink.end();
@@ -665,23 +654,9 @@ async function streamFullPhoto(ctx: Awaited<ReturnType<typeof init>>, limiter: T
             return new Response(null, { status, headers });
         }
 
-        const body = new ReadableStream<Uint8Array>({
-            async start(controller) {
-                const reader = file.slice(start, end + 1).stream().getReader();
-                try {
-                    while (true) {
-                        const { done, value } = await reader.read();
-                        if (done) break;
-                        controller.enqueue(value);
-                    }
-                    controller.close();
-                } catch (err) {
-                    controller.error(err);
-                } finally {
-                    await file.unlink().catch(() => {});
-                }
-            },
-        });
+        // One chunk per pull: the temp file is read at the client's pace,
+        // and removed when the body ends, errors or the client disconnects.
+        const body = pullThrough(file.slice(start, end + 1).stream(), () => file.unlink().catch(() => {}));
 
         return new Response(body, { status, headers });
     } catch (err) {

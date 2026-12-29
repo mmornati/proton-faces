@@ -577,6 +577,7 @@ class TestRebuildPendingKeyset:
         work = indexer._work_path(uid)
         work.parent.mkdir(parents=True, exist_ok=True)
         Image.fromarray(np.full((50, 40, 3), 128, dtype=np.uint8)).save(work, "WEBP")
+        return uid
 
     def test_requeues_all_with_work_file(self, tmp_db, app_settings, monkeypatch):
         # More rows than one batch would need 2001 rows; use a small batch to
@@ -600,6 +601,20 @@ class TestRebuildPendingKeyset:
         self._seed_downloading("p1")
         indexer._rebuild_pending()
         assert indexer._pending.empty()
+
+    def test_interrupted_download_goes_back_to_new(self, tmp_db, app_settings, monkeypatch):
+        # Claimed by a batch that died with the process: no work file, and
+        # nothing else ever moves a 'downloading' row.
+        monkeypatch.setattr(indexer, "_pending", queue.Queue())
+        for i in range(5):
+            self._seed_downloading(f"lost{i}")
+        self._write_work(self._seed_downloading("kept"))
+
+        indexer._rebuild_pending(batch=2)
+
+        assert [store.get_photo(f"lost{i}")["status"] for i in range(5)] == ["new"] * 5
+        assert store.get_photo("kept")["status"] == "downloading"
+        assert indexer._pending.get_nowait() == "kept"
 
 
 class TestTipCheck:
@@ -779,6 +794,18 @@ class TestDownloaderTick:
         monkeypatch.setattr(indexer, "_pending", q)
         assert indexer._downloader_tick(_FakeBridge(None)) == 0.0
         assert q.qsize() == 3
+
+    def test_uid_missing_from_results_is_not_left_downloading(self, tmp_db, app_settings, monkeypatch):
+        self._seed()
+        monkeypatch.setattr(indexer, "_pending", queue.Queue())
+
+        class _Partial(_FakeBridge):
+            def thumbnails(self, uids):
+                return {"results": [{"uid": u, "ok": True} for u in uids if u != "n1"]}
+
+        indexer._downloader_tick(_Partial(None))
+        assert store.get_photo("n1")["status"] == "error"
+        assert indexer._pending.qsize() == 2
 
     def test_idle(self, tmp_db, app_settings):
         assert indexer._downloader_tick(_FakeBridge(None)) == 5.0

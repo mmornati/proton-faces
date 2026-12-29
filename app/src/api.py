@@ -426,13 +426,15 @@ app = FastAPI(
 
 app.add_middleware(CompressionMiddleware, minimum_size=1024)
 app.add_middleware(SecurityHeadersMiddleware)
-# Reject oversized bodies before anything else touches them. The
-# face-search upload has its own byte cap (F-09) and is multipart, so it is
-# exempt here.
+_MULTIPART_OVERHEAD_BYTES = 64 * 1024
+
+# Reject oversized bodies before anything else touches them. The multipart
+# face-search upload gets its own ceiling (F-09 cap + multipart framing)
+# rather than an exemption: the body is spooled to disk before auth runs.
 app.add_middleware(
     BodyLimitMiddleware,
     max_bytes=settings.max_json_body_bytes,
-    exempt_prefixes=("/api/search/face",),
+    path_limits={"/api/search/face": FACE_SEARCH_MAX_UPLOAD_BYTES + _MULTIPART_OVERHEAD_BYTES},
 )
 # Outermost, so requests the body limit rejects are measured too. Inert when metrics are off.
 app.add_middleware(telemetry.MetricsMiddleware)

@@ -360,3 +360,118 @@ export function summarizeEvents(events: DriveEventLike[], since: string | null):
 export function isValidEventId(value: string): boolean {
     return /^[A-Za-z0-9_=-]{1,256}$/.test(value);
 }
+
+export interface BackpressuredPipe {
+    readable: ReadableStream<Uint8Array>;
+    writable: WritableStream<Uint8Array>;
+    /** End the readable side. Idempotent; a no-op once failed or cancelled. */
+    finish(): void;
+    /** Error the readable side. Idempotent; a no-op once finished or cancelled. */
+    fail(err: unknown): void;
+}
+
+/**
+ * A writable/readable pair where the writer is held back by the reader.
+ *
+ * `write()` resolves only once the reader has room again, so a producer that
+ * awaits its writes (the SDK downloader does) runs at the speed of the HTTP
+ * client instead of filling memory with the whole file. At most
+ * `highWaterMark` chunks wait in the queue.
+ *
+ * When the reader cancels, `onCancel` runs once and every later write rejects,
+ * which stops the producer.
+ */
+export function backpressuredPipe(onCancel?: () => void, highWaterMark = 2): BackpressuredPipe {
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    let wake: (() => void) | null = null;
+    let settled = false;
+    const release = () => {
+        const w = wake;
+        wake = null;
+        w?.();
+    };
+    const readable = new ReadableStream<Uint8Array>(
+        {
+            start(c) {
+                controller = c;
+            },
+            pull() {
+                release();
+            },
+            cancel() {
+                settled = true;
+                release();
+                onCancel?.();
+            },
+        },
+        { highWaterMark },
+    );
+    const finish = () => {
+        if (settled) return;
+        settled = true;
+        controller.close();
+    };
+    const fail = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        release();
+        controller.error(err);
+    };
+    const writable = new WritableStream<Uint8Array>({
+        write(chunk) {
+            if (settled) throw new Error('stream closed by reader');
+            controller.enqueue(chunk);
+            if ((controller.desiredSize ?? 1) > 0) return;
+            return new Promise<void>((resolve) => {
+                wake = resolve;
+            });
+        },
+        close: finish,
+        abort: fail,
+    });
+    return { readable, writable, finish, fail };
+}
+
+/**
+ * Re-expose `source` as a stream that reads one chunk per `pull()`, so nothing
+ * is read ahead of the consumer. `onSettled` runs exactly once when the stream
+ * ends, errors or is cancelled (used to delete the temp file behind it).
+ */
+export function pullThrough(
+    source: ReadableStream<Uint8Array>,
+    onSettled: () => void | Promise<void>,
+): ReadableStream<Uint8Array> {
+    const reader = source.getReader();
+    let settled = false;
+    const settle = async () => {
+        if (settled) return;
+        settled = true;
+        await onSettled();
+    };
+    return new ReadableStream<Uint8Array>(
+        {
+            async pull(controller) {
+                try {
+                    const { done, value } = await reader.read();
+                    if (done) {
+                        await settle();
+                        controller.close();
+                    } else {
+                        controller.enqueue(value);
+                    }
+                } catch (err) {
+                    await settle();
+                    controller.error(err);
+                }
+            },
+            async cancel(reason) {
+                try {
+                    await reader.cancel(reason);
+                } finally {
+                    await settle();
+                }
+            },
+        },
+        { highWaterMark: 1 },
+    );
+}

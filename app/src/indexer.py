@@ -421,8 +421,14 @@ def _rebuild_pending(batch: int = 2000) -> None:
     timeout, which would take days for a large backlog. Re-queue any
     'downloading' photo that already has its work file on disk so the workers
     resume immediately.
+
+    A 'downloading' row without a work file was claimed by a downloader batch
+    that never came back (restart mid-batch). Nothing else moves it, so it is
+    handed back to 'new'. Only safe at startup, before the downloader runs:
+    later, such a row may be a batch still in flight.
     """
     reenqueued = 0
+    orphans: list[str] = []
     last_rowid = 0
     while True:
         rows = get_photos_keyset("downloading", limit=batch, after_rowid=last_rowid)
@@ -433,7 +439,12 @@ def _rebuild_pending(batch: int = 2000) -> None:
             if _work_path(uid).exists():
                 _pending.put(uid)
                 reenqueued += 1
+            else:
+                orphans.append(uid)
         last_rowid = rows[-1]["rowid"]
+    released = release_download_claims(orphans)
+    if released:
+        log.info("rebuild_pending: handed %d interrupted downloads back to 'new'", released)
     if reenqueued:
         log.info("rebuild_pending: re-queued %d downloaded photos", reenqueued)
 
@@ -681,10 +692,12 @@ def _downloader_tick(bridge) -> float:
         log.warning("thumbnail batch failed: %s", exc)
         set_photos_error(claimed, str(exc)[:300])
         return _DOWNLOAD_ERROR_PAUSE_SEC
+    unanswered = set(claimed)
     for r in resp.get("results", []):
         uid = r.get("uid")
         if not uid:
             continue
+        unanswered.discard(uid)
         if r.get("ok"):
             _pending.put(uid)
         else:
@@ -701,6 +714,11 @@ def _downloader_tick(bridge) -> float:
             else:
                 telemetry.count_error("thumbnail")
                 set_photo_error(uid, str(err)[:300])
+    if unanswered:
+        # A claimed uid the bridge never reported on would stay 'downloading'
+        # for good; as an error it is retried by the next full scans.
+        telemetry.count_error("thumbnail")
+        set_photos_error(sorted(unanswered), "no thumbnail result from bridge")
     return 0.0
 
 
