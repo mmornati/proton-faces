@@ -1319,6 +1319,20 @@ class TestPhotos:
         assert r.status_code == 200
         assert b"fake-jpeg" in r.content
 
+    def test_full_photo_served_from_demo_bridge(self, client, monkeypatch, password_hash):
+        # The demo bridge hands back its own response object, not an httpx
+        # one: /full must be able to stream it.
+        import demo
+        demo_bridge = demo.DemoBridge()
+        uid = demo_bridge.timeline()[0]["uid"]
+        _seed_user(password_hash=password_hash)
+        _seed_done_photo(uid)
+        monkeypatch.setattr(bridge_client, "_bridge", demo_bridge)
+        r = client.get(f"/api/photos/{uid}/full", headers=_bearer(client))
+        assert r.status_code == 200
+        assert r.headers["content-type"] == "image/jpeg"
+        assert r.content == b"".join(demo_bridge.full_photo(uid).iter_bytes())
+
     def test_full_photo_transient_error(self, client, monkeypatch, password_hash):
         _seed_user(password_hash=password_hash)
         _seed_done_photo("p1")
@@ -3339,7 +3353,7 @@ class TestBodyLimitAndSignCap:
                         headers={"content-type": "application/json", "content-length": "abc"})
         assert r.status_code == 400
 
-    def test_face_search_exempt_from_json_limit(self, client, monkeypatch, password_hash):
+    def test_face_search_has_its_own_larger_limit(self, client, monkeypatch, password_hash):
         _seed_user(password_hash=password_hash)
         monkeypatch.setattr(api, "embed_query_face", lambda bgr: None)
         headers = _bearer(client)
@@ -3347,6 +3361,33 @@ class TestBodyLimitAndSignCap:
         r = client.post("/api/search/face", files={"file": ("face.jpg", payload, "image/jpeg")},
                         headers=headers)
         assert r.status_code in (400, 404)  # parsed, not 413 from the JSON limit
+
+    def test_face_search_oversized_upload_413_before_auth(self, client):
+        # No bearer: the body must be refused by size, not spooled and then 401'd.
+        payload = b"\0" * (api.FACE_SEARCH_MAX_UPLOAD_BYTES + api._MULTIPART_OVERHEAD_BYTES + 1)
+        r = client.post("/api/search/face", files={"file": ("face.jpg", payload, "image/jpeg")})
+        assert r.status_code == 413
+
+    def test_face_search_oversized_chunked_upload_413(self, client):
+        boundary = "b"
+        chunk = b"\0" * (1024 * 1024)
+        total = api.FACE_SEARCH_MAX_UPLOAD_BYTES + api._MULTIPART_OVERHEAD_BYTES + len(chunk)
+
+        def gen():
+            yield (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="f.jpg"\r\n'
+                   "Content-Type: image/jpeg\r\n\r\n").encode()
+            for _ in range(total // len(chunk)):
+                yield chunk
+            yield f"\r\n--{boundary}--\r\n".encode()
+
+        r = client.post("/api/search/face", content=gen(),
+                        headers={"content-type": f"multipart/form-data; boundary={boundary}"})
+        assert r.status_code == 413
+
+    def test_face_search_limit_is_exact_path_only(self, client):
+        big = b"x" * (config.settings.max_json_body_bytes + 1)
+        r = client.post("/api/search/face_other", content=big, headers={"content-type": "application/json"})
+        assert r.status_code == 413
 
     def test_sign_paths_capped(self, client, password_hash):
         import api_routes_auth

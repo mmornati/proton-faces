@@ -25,10 +25,10 @@ If you're using a host directory, ensure it exists and has the right perms befor
 
 ### "Cannot import name 'BridgeClient' from 'bridge_client'"
 
-Old code in `__pycache__/`. Either rebuild the image:
+Old code in `__pycache__/`, or an outdated image. Pull the current one (`compose.yml` has no `build:` keys, so there is nothing to build):
 
 ```bash
-docker compose build --pull
+docker compose pull
 docker compose up -d
 ```
 
@@ -120,11 +120,11 @@ longer than 6 h between requests.
 
 ### Demo mode won't start: "fixture.json missing"
 
-You deleted or moved `app/src/demo_assets/`. Re-fetch:
+You deleted or moved `app/src/demo_assets/`. The fixture is committed and baked into the image; restore it from git (or pull the image again):
 
 ```bash
-python scripts/fetch-demo-assets.py
-docker compose --profile demo up -d
+git checkout -- app/src/demo_assets
+docker compose --profile demo up -d indexer-demo app-demo
 ```
 
 ## Indexing

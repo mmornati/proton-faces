@@ -19,8 +19,8 @@ import { join } from 'node:path';
 // A FileSink-backed WritableStream identical to the one in bridge.ts.
 function fileSinkWritable(sink: Bun.FileSink): WritableStream<Uint8Array> {
     return new WritableStream<Uint8Array>({
-        write(chunk) {
-            sink.write(chunk);
+        async write(chunk) {
+            await sink.write(chunk);
         },
         close() {
             sink.end();

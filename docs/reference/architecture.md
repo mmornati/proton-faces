@@ -48,9 +48,9 @@ The split (issue #4) puts recognition on dedicated CPU cores:
 
 | Container | Role | Owns |
 |---|---|---|
-| `proton-bridge` | The only component that talks to Proton; holds the session file (issue #32) | Nothing on disk; fetches thumbnails into `DATA_DIR/work/` |
+| `proton-bridge` | The only component that talks to Proton; holds the session file (issue #32) | The SDK cache files (`DATA_DIR/cache-*.sqlite`) and transient files in `DATA_DIR/work/` (fetched thumbnails, video temp files) |
 | `indexer` | Recognition pipeline + clustering + GPS | The authoritative writers of `photos`, `faces`, `clips`, `people` |
-| `app` | FastAPI search API + static web UI | Read-only against the index (except `user_favorites`/`tags`/favorites/archived/hidden metadata) |
+| `app` | FastAPI search API + static web UI | Never writes the recognition results the indexer produces (`faces` embeddings, `clips`). It does write what users and admins change: favorites, tags, archived/hidden flags, person names, merges, splits and face assignments, saved searches, users, tokens and login limits, plus backups, `VACUUM` and the full-res image cache |
 
 The `app` container's status footer proxies the indexer's `/status` endpoint over the compose network (port 8091, internal-only — no host port mapping).
 
@@ -81,9 +81,10 @@ sequenceDiagram
     participant C as cluster
     participant G as gps
 
-    loop every SYNC_INTERVAL (5 min)
-        S->>S: bridge.timeline_ids() vs local DB
-        S->>S: INSERT new photos, mark deleted
+    loop every SYNC_INTERVAL (10 min in compose)
+        S->>S: check the newest timeline entries for new photos
+        S->>S: every FULL_SCAN_INTERVAL (6 h), bridge.timeline_ids() vs local DB
+        S->>S: INSERT new photos, stage deletions (grace period)
         S->>W: pending queue
     end
 
@@ -175,19 +176,21 @@ erDiagram
 | `auth_tokens` | Bearer tokens. Fields: token (PK, hex), user_id, kind (access/refresh), expires_at, created_at, user_agent, ip |
 | `user_favorites` | Per-user star junction table. (user_id, photo_uid, created_at) |
 
+The table above covers the core tables; `auth_tokens.token` holds the SHA-256 hash of the token, and `users` also carries the TOTP columns. The schema (`_SCHEMA` in `app/src/store.py`) has more: `clips_siglip` (SigLIP 2 vectors), `photo_albums`, `photo_tags`, `photo_kinds`, `photo_words` (OCR text), `person_aliases`, `merge_log` (undoable merges), `name_rejections`, `saved_searches`, `login_limits`, `sync_state`, `albums_sync_state` and `cache_state`.
+
 Partial indexes:
 
 - `idx_photos_done_time` — `capture_time DESC WHERE status='done' AND thumb_path IS NOT NULL AND thumb_path != ''` — keeps `/api/photos` cold latency at single-digit ms even on 100k libraries.
 
 ## Demo mode
 
-In demo mode the bridge container is skipped. `bridge_client.get_bridge()` returns a `DemoBridge` that serves a curated fixture of 82 CC0 photos (32 face portraits + 50 picsum scenes). The ML pipeline — InsightFace, CLIP, HDBSCAN — runs identically. See the [demo-mode guide](../getting-started/demo-mode.md) for details.
+In demo mode no bridge is contacted. `bridge_client.get_bridge()` returns a `DemoBridge` that serves a curated fixture of 122 freely licensed photos (72 Wikimedia Commons face portraits + 50 picsum scenes). The ML pipeline — InsightFace, CLIP, HDBSCAN — runs identically. See the [demo-mode guide](../getting-started/demo-mode.md) for details.
 
 ## What's not in the architecture (yet)
 
 - **Multi-bridge support.** One proton-bridge per stack.
 - **Push notifications.** Sync is purely poll-based.
-- **GPU acceleration.** ONNX Runtime + InsightFace run on CPU. CUDA providers are wired in `faces.py` but disabled.
+- **GPU acceleration.** ONNX Runtime + InsightFace run on CPU only (`CPUExecutionProvider`); no GPU provider is wired.
 - **Sync conflict resolution.** Local edits (tags, favorites, archived, hidden) are never written back to Proton — they're a parallel layer on top.
 
 ---

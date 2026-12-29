@@ -7,7 +7,9 @@ name: proton-faces
 # Three services share the `data` volume:
 #   bridge writes thumbnails to data/work, the indexer consumes them and keeps
 #   a permanent cache in data/thumbs, the API serves both. The bridge's auth
-#   session lives at data/auth-session.json. All three share the SQLite index.
+#   session is NOT on that volume: it is a separate bind mount, visible only
+#   to the bridge (AUTH_SESSION_MOUNT below). The indexer and the API share
+#   the SQLite index.
 #
 # The indexer runs in its own container so the face-detection workers can't
 # preempt the FastAPI event loop on the box's CPU cores. Cross-process safety
@@ -83,7 +85,7 @@ services:
       # the patched addresses.ts import the armored public key without verifying
       # its key token and fileDownloader.ts skip verifyManifest(): the workaround
       # for a Bun 1.2 WASM OpenPGP hang (cryptoProxy.decryptMessage) that stalled
-      # full-res downloads on migrated accounts. The bridge now runs Bun 1.4, where
+      # full-res downloads on migrated accounts. The bridge now runs Bun 1.5; on 1.4
       # a production install has downloaded with verification on and no hang.
       # Set to 1 only if full-res downloads hang on your account (issue #39).
       - PROTON_DRIVE_SKIP_MANIFEST_VERIFICATION=${PROTON_DRIVE_SKIP_MANIFEST_VERIFICATION:-0}
@@ -320,10 +322,14 @@ services:
       - internal
 
   # --- demo profile ---------------------------------------------------------
-  # `docker compose --profile demo up -d` brings up only the demo services:
-  # the proton-bridge service is skipped entirely and replaced by a local
-  # fixture (see app/src/demo.py). Use this to explore the UI without a real
-  # Proton account. Default credentials: demo / proton-faces.
+  # `docker compose --profile demo up -d indexer-demo app-demo` brings up the
+  # demo services only. Name them: the profile alone ADDS them to the three
+  # services above, and `app` and `app-demo` then publish the same host port.
+  # The demo services replace the bridge with a local fixture (see
+  # app/src/demo.py). Use this to explore the UI without a real Proton
+  # account. Default credentials: demo / proton-faces. The `:?` variables
+  # above (BRIDGE_TOKEN, INDEXER_TOKEN, SIGNING_SECRET) must still be set,
+  # because compose resolves the whole file.
   indexer-demo:
     profiles: ["demo"]
     image: ghcr.io/mmornati/proton-faces-app:latest

@@ -42,7 +42,7 @@ The result: you name 3–4 photos of someone, and the rest of the library is aut
 Propagation is computed inside the same API call as the rename. The system:
 
 1. Loads the assigned face's 512-d ArcFace embedding.
-2. Queries `similar_faces(embedding, threshold, limit=500)` — a SQLite-side cosine-similarity scan over the `faces` table (no per-row network round trip).
+2. Queries `similar_faces(embedding, threshold, limit=500)` — an in-memory NumPy cosine-similarity scan over the cached face-embedding matrix (no SQL scan per request).
 3. For every returned face where `person_id IS NULL` (i.e. unassigned), it sets `person_id` to the new cluster.
 4. Returns the number of auto-tagged faces alongside the response.
 

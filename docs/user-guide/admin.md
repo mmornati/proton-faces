@@ -1,6 +1,6 @@
 # Admin area
 
-Admins get a **⚙ gear** button in the top-right of the header. Click it to open a modal with five tabs: **Overview**, **Health checks**, **Backups**, **Schedule**, and **Users**.
+Admins get a **⚙ gear** button in the top-right of the header. Click it to open a single scrolling panel with these sections: **Server**, **Maintenance**, **Server checks**, **Backup**, **Schedule**, **Indexer sync** and **Users**.
 
 The gear icon only appears if you're logged in as a user with the `admin` role.
 
@@ -8,7 +8,7 @@ The gear icon only appears if you're logged in as a user with the `admin` role.
 
 ## Overview
 
-- **Server** — hostname, Python version, uptime.
+- **Server** — your role, app version, Python version, uptime, data size. The hostname, the data path, the full platform string and the disk's total / used / free byte counts are filled in only with `EXPOSE_OPERATIONAL_DETAILS=1`.
 - **Disk** — disk usage of the data volume (thumbnails dir + SQLite file).
 - **Last backup** — timestamp and size of the most recent snapshot.
 
@@ -26,9 +26,19 @@ Two one-shot actions live under the server overview:
   write lock, so run it while the indexer is idle; a busy database answers
   `409`. (`POST /api/admin/db/compact`.)
 
+Two more are reachable elsewhere:
+
+- **Clear bridge cache** — a button on the *Bridge cache* row of the server
+  checks. It deletes the Proton SDK's local cache files and restarts the
+  bridge; the caches are rebuilt on the next calls. Use it when that check
+  reports a stale cache while full-res downloads fail.
+  (`GET /api/admin/bridge/cache`, `POST /api/admin/bridge/cache/clear`.)
+- **Remove empty people** — API only: deletes anonymous people rows that no
+  longer have any face. (`POST /api/admin/people/gc-empty`.)
+
 ## Health checks
 
-Seven checks, run on demand, each with an ok/bad pill and a short status:
+Eight checks, run on demand with **Run checks now** (`POST /api/admin/checks`), each with an ok/bad pill and a short status:
 
 1. **DB integrity** — SQLite `PRAGMA integrity_check`.
 2. **Free disk space** — `shutil.disk_usage` on `DATA_DIR`.
@@ -37,6 +47,7 @@ Seven checks, run on demand, each with an ok/bad pill and a short status:
 5. **Data dir writable** — `DATA_DIR` is creatable + writeable.
 6. **Indexer liveness** — the indexer's status endpoint (`INDEXER_STATUS_PORT`) responds within 2 s.
 7. **Proton bridge reachability** — `/api/health` reports the bridge is online + logged in.
+8. **Bridge cache** — flags the SDK cache when it is older than `BRIDGE_CACHE_STALE_SEC` **and** full-res downloads failed in the last 15 minutes.
 
 ![Admin users](../assets/screenshots/admin-users.png){ loading=lazy }
 
@@ -49,7 +60,7 @@ Every SQLite snapshot lives under `DATA_DIR/_backups/` as `index-<UTC-stamp>.sql
 | Action | UI | API |
 |---|---|---|
 | List snapshots | See the table | `GET /api/admin/backups` |
-| Create one now | Click **Backup now** | `POST /api/admin/backup` |
+| Create one now | Click **Create backup now** | `POST /api/admin/backup` |
 | Delete a snapshot | Click **Delete** on a row (with confirm) | `DELETE /api/admin/backups/{name}` |
 | Prune | Click **Prune** | `POST /api/admin/backups/prune {"keep":N}` |
 
@@ -57,9 +68,9 @@ Every SQLite snapshot lives under `DATA_DIR/_backups/` as `index-<UTC-stamp>.sql
   <video src="../assets/screencasts/admin-backup.mp4" controls preload="metadata"></video>
 </div>
 
-<p class="pf-shot-caption">Open admin gear → Backups tab → click Backup now → watch the new snapshot appear.</p>
+<p class="pf-shot-caption">Open admin gear → Backup section → click Create backup now → watch the new snapshot appear.</p>
 
-Path traversal is rejected: only `^index-\d+\.sqlite3$` is accepted as a snapshot name.
+Path traversal is rejected: the snapshot name must be a bare file name (no directory part) of an existing file in `DATA_DIR/_backups/`.
 
 ## Schedule
 
@@ -80,6 +91,16 @@ Invalid values (out-of-range hour/minute/keep, non-numeric, or a non-boolean `en
 |----------|---------|
 | `GET /api/admin/schedule` | Read the schedule |
 | `PUT /api/admin/schedule` | Update the schedule |
+
+## Indexer sync
+
+Shows the sync settings and lets you change them without a restart: automatic sync on/off, how many recent timeline entries each tick checks, the full-scan interval and the deletion safety threshold. **Sync now** starts a sync immediately. The values start from the `SYNC_*` / `FULL_SCAN_INTERVAL` environment variables and are then stored in `DATA_DIR/sync_config.json`.
+
+| Endpoint | Purpose |
+|----------|---------|
+| `GET /api/admin/sync` | Read the sync settings |
+| `PUT /api/admin/sync` | Update them |
+| `POST /api/admin/sync/trigger` | Start a sync now |
 
 ## Users
 

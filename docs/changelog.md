@@ -6,6 +6,25 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 
 ## Unreleased
 
+### Security
+
+- `POST /api/search/face`: the request body is now capped before authentication (file limit + 64 KB of multipart framing). An anonymous client could previously make the app spool an arbitrarily large upload to disk before getting its `401`.
+
+### Fixed
+
+- Photos could stay in `downloading` forever after a restart in the middle of a thumbnail batch, or when the bridge left a photo out of its answer. They now go back to the queue or are marked in error.
+- Bridge: a slow or stalled reader of a full-resolution stream no longer lets the download buffer grow without bound or hold a download slot past its deadline; video temp files are removed once, whether the stream ends, fails or is cancelled.
+- Demo mode: `/api/photos/{uid}/full` answered `500`.
+- A fresh named data volume was owned by root, so a new install crash-looped with `PermissionError: /data/work`.
+
+### Changed
+
+- Documentation aligned with the code: the three required secrets in the install steps, the demo command (`docker compose --profile demo up -d indexer-demo app-demo`), the full-resolution image cache in the privacy pages, which variables `compose.yml` passes to the containers, the scope of `DEMO_DISABLE_ADMIN_AREA`, and 19 routes missing from the API reference.
+
+### Dependencies
+
+- tokenizers 1.0, insightface 2.2, starlette 1.11, python-multipart 0.0.37, opentelemetry-sdk 1.46; bridge base image Bun 1.5.
+
 ## 1.9.0 — 2026-12-24
 
 Highlights: people can have several names, and search can find the text written in photos.

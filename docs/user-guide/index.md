@@ -103,9 +103,12 @@ Admins are the only ones who see the gear icon and the **Users** tab inside Peop
 |-----|--------|
 | <kbd>Enter</kbd> (in the search bar) | Run the current query |
 | <kbd>Esc</kbd> | Close any open modal (photo detail, face popover, admin modal, status overlay) |
-| `?` (clickable in the footer) | Open the **Status & diagnostics** overlay |
+| <kbd>?</kbd> or <kbd>i</kbd> (also clickable in the footer) | Toggle the **Status & diagnostics** overlay |
+| <kbd>←</kbd> / <kbd>→</kbd> | Previous / next photo in the detail view and the lightbox |
+| <kbd>N</kbd> (photo detail) | Show or hide the face boxes |
+| <kbd>P</kbd> (photo detail) | Start a slideshow from this photo |
 
-The UI is otherwise mouse/touch driven.
+Shortcuts are ignored while you type in a field. The UI is otherwise mouse/touch driven.
 
 ---
 

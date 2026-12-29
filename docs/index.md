@@ -96,8 +96,8 @@ flowchart LR
 
 ## Try it without a Proton account
 
-The hosted demo runs on a curated library of free CC0 and Unsplash photos: **[protonface.mornati.ovh](https://protonface.mornati.ovh)**, username `demo`, password `protonface-demo-2026-Q9vK3m`.
+The hosted demo runs on a curated library of freely licensed photos (Wikimedia Commons and Unsplash): **[protonface.mornati.ovh](https://protonface.mornati.ovh)**, username `demo`, password `protonface-demo-2026-Q9vK3m`.
 
-Or run the same fixture locally with `docker compose --profile demo up -d` and sign in at `http://localhost:8080` with `demo` / `proton-faces`. See the [demo mode guide](getting-started/demo-mode.md).
+Or run the same fixture locally with `docker compose --profile demo up -d indexer-demo app-demo` (after generating the three secrets in `.env`) and sign in at `http://localhost:8080` with `demo` / `proton-faces`. See the [demo mode guide](getting-started/demo-mode.md).
 
 <p class="pf-muted">This project is not affiliated with Proton AG. "Proton", "Proton Drive" and "Proton Photos" are trademarks of their respective owners. Use at your own risk.</p>

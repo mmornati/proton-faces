@@ -13,7 +13,7 @@ Three containers, isolated processes, ML on dedicated cores, single `docker comp
 
 <div class="pf-card" markdown>
 ### [Demo mode](demo-mode.md)
-No Proton account, no session file, no configuration. Try every feature on a fixture of CC0 photos.
+No Proton account and no session file. Try the app on a fixture of freely licensed photos.
 </div>
 
 <div class="pf-card" markdown>
@@ -53,10 +53,22 @@ See the [Session file guide](session-export.md) for the full recipe, including t
 
 ```bash
 cp .env.example .env
+# Three secrets are required; compose refuses to start without them.
+for v in BRIDGE_TOKEN INDEXER_TOKEN SIGNING_SECRET; do
+  echo "$v=$(openssl rand -hex 32)" >> .env
+done
 # Inside the containers DATA_DIR is always /data.
 # To persist data on a specific host disk, set the compose-level mount:
 # DATA_MOUNT=/srv/proton-faces/data
 ```
+
+`BRIDGE_TOKEN`, `INDEXER_TOKEN` and `SIGNING_SECRET` have no default; `docker compose up` fails
+until all three are set.
+
+!!! note "Not every variable in `.env` reaches the containers"
+    `compose.yml` has no `env_file`: a service only sees the variables its `environment:` block
+    names. Several documented tunables are not in that list and need a `compose.override.yml`.
+    See [Configuration → Where to set things](../reference/configuration.md#where-to-set-things).
 
 ### 3. Start
 
@@ -70,7 +82,7 @@ Then open **http://localhost:8080** and sign in with the admin account you creat
 ADMIN_PASSWORD=changeme scripts/create-admin.sh admin
 ```
 
-Prebuilt images are published to the GitHub Container Registry, so `docker compose up` pulls them — no building on the server. To build from source instead, use `docker compose build --pull` (or `--build`).
+Prebuilt images are published to the GitHub Container Registry, so `docker compose up` pulls them — no building on the server. `compose.yml` has no `build:` keys; to run your own build, build `app/Dockerfile` and `bridge/Dockerfile` yourself and point the `image:` lines at the result from a `compose.override.yml`.
 
 ### 4. Watch the indexer catch up
 
@@ -116,8 +128,9 @@ Open http://localhost:8080.
 
 | Path | Purpose | Persist by default? |
 |---|---|---|
-| `data` (named volume) | Thumbnails + SQLite + vector index | Yes |
-| `credentials/` | Read-only mount of your Proton session | You manage |
+| `data` (named volume) | Thumbnails, face crops, SQLite index, vector files, backups, the full-res image cache and the bridge's SDK cache | Yes |
+| `credentials/` | Your Proton session file, mounted into the bridge only. The mount is writable: the SDK rewrites the file when it refreshes tokens | You manage |
+| `bridge-gnupg`, `bridge-pass-store` (named volumes) | GPG keyring and `pass` store, used only with `PROTON_DRIVE_CREDENTIALS_STORE=pass` | Yes |
 
 To persist the data volume on a specific host disk, set `DATA_MOUNT` in `.env`:
 
@@ -212,7 +225,7 @@ docker compose down            # stop containers, keep the data volume
 docker compose down --volumes  # also wipe the data volume
 ```
 
-The bridge container is stateless (the session file lives on the `data` volume too, via `PROTON_DRIVE_CACHE_DIR`); wiping it logs the bridge out.
+`down --volumes` removes the index, thumbnails and caches, and the `bridge-gnupg` / `bridge-pass-store` volumes. With the default `unsafe_file` store the session file is a bind mount (`credentials/auth-session.json`) and survives; delete it yourself to log the bridge out. With the `pass` store the session lives in those two volumes and is removed with them.
 
 ---
 

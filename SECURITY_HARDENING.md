@@ -10,6 +10,13 @@ deployment behind Traefik (Coolify). The threat model assumed here:
   thumbnails persist across restarts.
 - Co-tenant risk: 14 other apps share the same VPS via Coolify.
 
+> **Reading this file.** §1–§10 are dated reports: they describe the code as it
+> was at each pass, and their `file:line` anchors predate the split of
+> `api.py` into `app/src/api_routes_*.py` and of the SPA's inline script into
+> `app/src/static/app.js`. Route handlers named `api.py:<name>` below now live
+> in the matching `api_routes_*.py` module. §11 records later regressions and
+> fixes. For the invariants that must hold today, see `AGENTS.md` §6.
+
 Verdict: **safe for internet exposure after applying the changes in §3**.
 Without those changes, the app leaks operational config and lets anonymous
 users fetch full-resolution Proton photos if they know a UID.
@@ -20,7 +27,7 @@ users fetch full-resolution Proton photos if they know a UID.
 
 | Layer | Verdict | Notes |
 |---|---|---|
-| Docker (compose.yml) | ✅ OK | `cap_drop: ALL`, `no-new-privileges`, UID 1000, internal-only bridge network. Bridge has no auth but is unreachable from outside compose. |
+| Docker (compose.yml) | ✅ OK | `cap_drop: ALL`, `no-new-privileges`, UID 1000, internal-only bridge network. The bridge requires `BRIDGE_TOKEN` on every route but `/health` and fails closed without it (A-04, see §11); it is also unreachable from outside compose. |
 | Database (SQLite) | ✅ OK | All queries parameterized; WAL + 30 s busy_timeout. |
 | Bridge (Bun/TS) | ✅ OK | Range parsing fallback to 200 is benign; uids are validated (`isValidUid`, `[A-Za-z0-9_-]{1,128}`) before they touch filesystem paths, temp filenames, or response headers, and request bodies are capped. |
 | Indexer / FFmpeg | ✅ OK | Subprocess args are array-form; no `shell=True`. |
@@ -67,7 +74,7 @@ users fetch full-resolution Proton photos if they know a UID.
   fall back to a per-boot random secret with a WARN log). `exp` is quantized
   UP to the next hour boundary (never earlier than `now + ttl`), so URLs stay
   byte-identical within an hour and the binary endpoints'
-  `Cache-Control: public, max-age=31536000, immutable` headers actually get
+  `Cache-Control: private, max-age=31536000, immutable` headers actually get
   used — a fresh `?sig=&exp=` per page load would otherwise re-download every
   thumbnail (see perf: signed-URL exp churn). `verify_signed_token` is
   unchanged: it checks `exp > now` and the HMAC.
@@ -169,9 +176,11 @@ HttpOnly cookie** (`app/src/api.py`, `app/src/config.py`,
   with an empty body.
 - `__Host-` prefix deliberately NOT used: it requires the `Secure` flag,
   which would break the default local-http path. `SameSite=Strict` +
-  HttpOnly closes the XSS-exfiltration vector; the SPA gates state-changing
-  calls behind a custom header, closing the CSRF surface for the cookie
-  path.
+  HttpOnly closes the XSS-exfiltration vector. There is no custom anti-CSRF
+  header: every state-changing route requires the `Authorization: Bearer`
+  access token, which a cross-site request cannot attach, and the cookie is
+  only read by `/api/auth/refresh` and `/api/auth/logout`, where
+  `SameSite=Strict` keeps it off cross-site requests.
 
 **F-08 — logout now revokes the refresh token too**
 (`app/src/api.py:api_logout`):
@@ -329,15 +338,18 @@ These are NOT in scope for this hardening pass but worth noting:
    unguessable without knowledge of `SIGNING_SECRET`. Mitigation: keep the
    lifetime floor short (default 300 s) and ensure UIDs are 128-bit random
    (currently sourced from the Proton SDK; verified random).
-2. **Bridge container compromise.** The bridge has no auth; if an attacker
-   reaches it, they can read every photo via `/photo/{uid}/full`. The
-   bridge is reachable only on the internal compose network; a successful
-   exploit requires either a container-escape or a misconfigured
-   published port. Mitigation: keep `proton-bridge` service WITHOUT a
-   `ports:` directive in compose (already the case).
-3. **Proton session file.** `data/auth-session.json` contains the live
-   Proton Drive session credentials. Mount it as a bind mount (not a
-   directory) with `chmod 600` on the host; see F-14 → optional in §3.
+2. **Bridge container compromise.** Every bridge route except `/health`
+   requires the shared `BRIDGE_TOKEN` (A-04; at the time of this pass the
+   bridge had no auth). A caller holding the token can read every photo via
+   `/photo/{uid}/full`, and the `app` and `indexer` containers both hold
+   it. The bridge is reachable only on the internal compose network.
+   Mitigation: keep `proton-bridge` service WITHOUT a `ports:` directive in
+   compose (already the case) and keep `BRIDGE_TOKEN` out of logs.
+3. **Proton session file.** `credentials/auth-session.json` (the
+   `AUTH_SESSION_MOUNT` bind mount, visible only inside the bridge at
+   `/data/auth-session.json`) contains the live Proton Drive session
+   credentials. Keep it a single-file bind mount with `chmod 600` on the
+   host; it is not on the shared `data` volume (issue #32).
 4. **`ubuntu` user in `docker` group.** Any compromise of `ubuntu` (e.g.
    via SSH brute-force before fail2ban kicks in) escalates to root via
    `docker run --privileged`. Mitigation: deploy from a dedicated
@@ -539,9 +551,9 @@ original plan, kept for reference:
      to compute a nonce in FastAPI and inject it into the HTML).
    - Or hash the script content and pin `script-src 'self' 'sha256-…'`.
 
-For now `'unsafe-inline'` is acceptable because the SPA source is the
-same file the server ships — an XSS through the SPA would already need
-write access to `app/src/static/index.html`.
+Step 1 shipped in v1.6.0, which made step 2 unnecessary for scripts:
+`script-src 'self'` needs neither a nonce nor a hash. `'unsafe-inline'`
+remains only in `style-src`, for inline `style=""` attributes.
 
 ### Troubleshooting CSP errors in the browser console
 
@@ -551,7 +563,7 @@ exact directive violated. Common cases:
 - **"Refused to load the script … because it violates script-src"** —
   the script's origin isn't whitelisted. Add to `script-src`.
 - **"Refused to apply inline style because it violates style-src"** —
-  either add `'unsafe-inline'` (current setup) or hash the styles.
+  either keep `'unsafe-inline'` in `style-src` (current setup) or hash the styles.
 - **"Refused to connect to … because it violates connect-src"** —
   fetch/XHR target missing from the allow-list.
 
@@ -663,8 +675,10 @@ After the pen test I shipped a follow-up that closes the two HIGH findings.
 
 **P-03 — `/api/search/face` upload cap + decompression-bomb defense** (`app/src/api.py:api_face_search`):
 
-- `FACE_SEARCH_MAX_UPLOAD_BYTES` (default 8 MB) — `await file.read(cap+1)`
-  and 413 if exceeded. The buffer is never allocated for oversized uploads.
+- `FACE_SEARCH_MAX_UPLOAD_BYTES` (default 8 MB) — a bounded
+  `file.file.read(cap+1)` in a plain `def` route (threadpool, A-01) and
+  413 `upload too large` if exceeded. The route now lives in
+  `app/src/api_routes_search.py::api_search_face`.
 - `FACE_SEARCH_MAX_IMAGE_PIXELS` (default 50M) — pre-check the declared
   width×height from the image header BEFORE decoding. PIL's
   `MAX_IMAGE_PIXELS` is set as a belt-and-braces backup.
@@ -770,6 +784,7 @@ matrix above stays honest.
 | Backup script copied a live WAL database | fixed | `VACUUM INTO`, mode 600 |
 | Release workflow interpolated an input into `run:` | fixed | passed via `env` |
 
-Not yet done (tracked as follow-ups): nonce-based `script-src` (issue #47),
-`read_only` root filesystems in compose, Pydantic request models instead of
+Not yet done (tracked as follow-ups): nonce-based CSP (issue #47; no longer
+needed for scripts since `script-src 'self'` shipped, `style-src` still
+allows `'unsafe-inline'`), `read_only` root filesystems in compose, Pydantic request models instead of
 `dict` bodies, an image vulnerability scan in the publish workflow.

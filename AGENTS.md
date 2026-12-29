@@ -11,14 +11,15 @@
 
 | Path | What lives here | Build / run command |
 |---|---|---|
-| `app/src/` | Python FastAPI app, indexer, store, auth, demo bridge | `python main.py` (serves uvicorn) or `python indexer_main.py` (worker) |
-| `app/src/static/` | Vanilla-JS single-page app — `index.html` (markup) + `app.js` (code) + `i18n.js` (French UI) + `theme-init.js`, no bundler. CSP is `script-src 'self'`: **no inline `<script>` or `on*=` attributes** | Served as a static file by the FastAPI app |
+| `app/src/` | Python FastAPI app, indexer, store, auth, demo bridge. `api.py` builds the app and re-exports shared names; the routes live in `api_routes_*.py` (auth, photos, people, search, binary, admin, status), shared helpers in `api_common.py`, caches and locks in `api_state.py` | `python main.py` (serves uvicorn) or `python indexer_main.py` (worker) |
+| `app/src/static/` | Vanilla-JS single-page app — `index.html` (markup) + `app.js` (code) + `i18n.js` (English → French UI strings) + `theme-init.js` + `sw.js` (service worker) + `manifest.json` + vendored `qrcode.js` and `vendor/`, no bundler. CSP is `script-src 'self'`: **no inline `<script>` or `on*=` attributes** | Served as a static file by the FastAPI app |
 | `app/requirements-core.txt`, `app/requirements-ml.txt` | Split runtime deps (ML deps are lazy-loaded) | `pip install -r app/requirements-core.txt` |
 | `bridge/src/` | Bun + Proton Drive SDK wrapper; compiled into the SDK CLI in the image | `bun install` (tests only) |
 | `bridge/test/` | `bun test` unit tests for the pure bridge helpers | `bun test` (run from `bridge/`) |
 | `scripts/` | Operator / fixture scripts (`create-admin.sh`, `backup.sh`, `verify-hardening.sh`, perf checks, demo rebuilder) | `bash scripts/<name>.sh` or `python scripts/<name>.py` |
 | `tests/` | `pytest` unit suite for the Python side | `pytest` (run from repo root) |
 | `docs/` | MkDocs site (Material theme); built with `--strict` | `mkdocs serve` / `mkdocs build --strict` |
+| `website/` | Static landing page published with the docs | `bash scripts/build-site.sh` |
 | `compose.yml` | Production compose (3 services: `proton-bridge`, `indexer`, `app`) | `docker compose up -d` |
 | `compose.demo-local.yml`, `compose.demo-prod-test.yml` | Demo profile overrides | `docker compose --profile demo up -d` |
 | `SECURITY_HARDENING.md` | **Authoritative** threat model + fix matrix (F-01…F-14) | Read this before touching auth, /api/status, backups, or demo defaults |
@@ -27,19 +28,19 @@ Container roles (one-liner):
 
 - `proton-bridge` — Bun + Proton SDK, the *only* component that talks to Proton. Read-only by construction. Reachable only on the compose internal network.
 - `indexer` — Recognition pipeline (sync / downloader / fullres / cluster / gps / albums) + an internal `:8091` status endpoint the `app` container proxies to populate the footer.
-- `app` — FastAPI search API + static SPA. Read-only against the SQLite index except for per-user favorites / tags / metadata. Optionally runs the indexer in-process when `RUN_INDEXER=1`.
+- `app` — FastAPI search API + static SPA. Does not write recognition results (face embeddings, CLIP vectors); it does write user and admin changes: favorites, tags, flags, person names / merges / face assignments, saved searches, users, tokens, backups. Optionally runs the indexer in-process when `RUN_INDEXER=1`.
 
 ---
 
 ## 2. Python conventions (`app/src/`)
 
-- **Python 3.11+.** Files start with `from __future__ import annotations`; use PEP 604 unions (`X | None`) freely.
-- **Ruff** (`pyproject.toml`): `line-length = 120`, `target-version = "py311"`, select `E, F, I, W`. `src = ["app/src", "tests", "scripts"]`. The CI step is `ruff check app/src tests scripts` — match that locally.
-- **Test layout**: `tests/test_<module>.py` mirrors `app/src/<module>.py`. Use `pytest`. Coverage gate is **60%** (`--cov-fail-under=60` in `pyproject.toml` and CI). The `_reset_module_state` autouse fixture in `tests/conftest.py:55-88` clears every module-level singleton between tests — **add any new singleton you create to it**.
+- **Python 3.12+** (the image and CI run 3.14). Files start with `from __future__ import annotations`; use PEP 604 unions (`X | None`) freely.
+- **Ruff** (`pyproject.toml`): `line-length = 120`, `target-version = "py312"`, select `E, F, I, W`. `src = ["app/src", "tests", "scripts"]`. The CI step is `ruff check app/src tests scripts` — match that locally.
+- **Test layout**: `tests/test_<module>.py` mirrors `app/src/<module>.py`. Use `pytest`. Coverage gate is **60%** (`--cov-fail-under=60` in `pyproject.toml` and CI). The `_reset_module_state` autouse fixture in `tests/conftest.py` clears every module-level singleton between tests — **add any new singleton you create to it**.
 - **TestClient** via `fastapi.testclient`. The shared `client`, `password_hash`, `_seed_user`, `_seed_done_photo`, `_seed_face`, `_bearer(client)` helpers live in `tests/conftest.py` — reuse them, don't reinvent.
 - **Env config** is read once at import time in `app/src/config.Settings()`. To redirect settings in tests, use `monkeypatch.setattr(config.settings, "name", path)` after the `app_settings` fixture sets up `tmp_path`. Do **not** mutate `os.environ` after `config.settings` has been instantiated.
 - **SQLite is the only datastore.** All queries in `app/src/store.py` are parameterized. The schema lives in the `_SCHEMA` string and is created via `CREATE TABLE IF NOT EXISTS …` — additive changes only. New queries belong in `store.py` with a focused test in `tests/test_store.py`.
-- **Singletons** are module-level (`bridge_client._bridge`, `clip._sess_vision / _sess_text / _tokenizer`, `cluster._person_means*`, `faces._app`, `geocode._rg`, `api._*_cache`). The naming convention is `<thing>_cache_<stat>` for caches with TTLs. Always make them reset-cleanly (see how `store._embedding_cache = None` is paired with `store._embedding_cache_ts = 0.0`).
+- **Singletons** are module-level (`bridge_client._bridge`, `clip._sess_vision / _sess_text / _tokenizer`, `cluster._person_means*`, `faces._app`, `geocode._rg`, the `_*_cache` names of `api_state.py` / `api_common.py`, re-exported by `api.py`). The naming convention is `<thing>_cache_<stat>` for caches with TTLs. Always make them reset-cleanly (see how `store._embedding_cache = None` is paired with `store._embedding_cache_ts = 0.0`).
 - **Lazy ML imports.** `clip.py`, `faces.py`, and `cluster.py` must not import `onnxruntime` / `insightface` / `PIL` heavy bits at module top level — tests run without ML deps installed.
 - **Threading model.** The indexer is a bag of daemon threads started in `indexer.py::start()`. They share the SQLite DB via WAL + 30 s `busy_timeout` and per-row atomic claims (`UPDATE ... WHERE status='new'`). Do not introduce locks across processes; do not add a second writer.
 - **No `shell=True` anywhere** in subprocess calls. Use array-form args (`subprocess.run([...], check=False)`).
@@ -82,8 +83,10 @@ python -m py_compile \
   scripts/rebuild-faces-from-commons.py \
   scripts/fetch-demo-assets.py \
   scripts/capture_screenshots.py \
+  scripts/capture_mobile_gif.py \
   scripts/perf_check_issue5.py \
-  scripts/perf_check_live.py
+  scripts/perf_check_live.py \
+  scripts/e2e_smoke.py
 
 # Unit tests with coverage (gate is 60%)
 pytest --cov=app/src --cov-fail-under=60 --cov-report=term-missing
@@ -111,12 +114,12 @@ These come from `SECURITY_HARDENING.md` (the F-01…F-14 fix matrix). Each is al
 |---|---|---|
 | **F-01** | `/thumb`, `/full`, `/cover`, `/crop` are **secure by default**. They require a bearer token OR a valid `?sig=&exp=` signed URL. World-readable only when `DEMO_ALLOW_PUBLIC_THUMBS=1` is explicitly set (the `demo` compose profile does this). | `app/src/auth.py::allow_public_thumbs`, `signed_or_token`, `_is_auth_free` |
 | **F-02** | Traefik security-headers middleware (`pf-ratelimit` on `/api/auth/login`) lives outside the repo in `/data/coolify/proxy/dynamic/`. Don't remove the docs reference. | `docs/reference/security-privacy.md` |
-| **F-03** | `/api/status` `config` block requires a bearer token. | `app/src/api.py::status` |
+| **F-03** | `/api/status` `config` block requires a bearer token. | `app/src/api_routes_status.py::api_status` |
 | **F-05** | `DEMO_DISABLE_BACKUPS=1` returns 404 on `/api/admin/backup*`. | `app/src/auth.py::demo_disable_backups` |
-| **F-05b** | `demo_disable_admin_user_management()` gates every `/api/admin/users*` route (list/create/patch/delete/logout). The flag is already plumbed through `_hardening_overrides`; without enforcement the dead-code route would let anyone with admin creds mint a persistent account that survives demo resets (fix #35). Self-service routes (`/api/auth/me`, `/api/auth/logout`) stay open. | `app/src/auth.py::demo_disable_admin_user_management`, `app/src/api.py::api_admin_*` |
+| **F-05b** | `demo_disable_admin_user_management()` gates every `/api/admin/users*` route (list/create/patch/delete/logout). The flag is already plumbed through `_hardening_overrides`; without enforcement the dead-code route would let anyone with admin creds mint a persistent account that survives demo resets (fix #35). Self-service routes (`/api/auth/me`, `/api/auth/logout`) stay open. | `app/src/auth.py::demo_disable_admin_user_management`, `app/src/api_routes_admin.py::api_admin_*` |
 | **F-06** | `DEMO_LOGIN_LOGS=1` logs the demo admin password source (never the password itself). Default OFF. | `app/src/auth.py::demo_login_logs` |
 | **F-08** | Logout revokes **both** the access and the refresh token. | `app/src/auth.py`, `app/src/store.py::revoke_all_tokens` |
-| **F-09** | `/api/search/face` is bounded by `FACE_SEARCH_MAX_UPLOAD_BYTES` (default 8 MB) and `FACE_SEARCH_MAX_IMAGE_PIXELS` (default 50 M). Decompression-bomb guard. | `app/src/api.py::search_face` |
+| **F-09** | `/api/search/face` is bounded by `FACE_SEARCH_MAX_UPLOAD_BYTES` (default 8 MB) and `FACE_SEARCH_MAX_IMAGE_PIXELS` (default 50 M). Decompression-bomb guard. The request body is also capped before auth by `BodyLimitMiddleware` (`path_limits`). | `app/src/api_routes_search.py::api_search_face`, `app/src/body_limit.py` |
 | **F-11** | `/api/auth/refresh` **rotates** the refresh token — the old one is revoked before a new pair is minted. | `app/src/auth.py::refresh` |
 | **A-01** | `/api/search/face` reads at most `FACE_SEARCH_MAX_UPLOAD_BYTES + 1` bytes (`file.file.read(MAX + 1)`) and is a plain `def` (threadpool). `tests/test_api.py::TestSecurityRegressions` pins both. | `app/src/api_routes_search.py` |
 | **A-02** | `/api/status` `config` needs a **valid** access token (`_bearer_is_valid`), not just a bearer header. `STATUS_TOKEN` (monitoring) opens the rest of `/api/status`, never `config`, and no other route. | `app/src/api_common.py::_bearer_is_valid` |
@@ -126,11 +129,12 @@ These come from `SECURITY_HARDENING.md` (the F-01…F-14 fix matrix). Each is al
 
 Additional invariants not on the F-list but enforced by code:
 
+- `DEMO_DISABLE_ADMIN_AREA=1` returns 404 on `/api/admin/*` except the users and backup routes (overview, schedule, sync, checks, maintenance, bridge cache) and on the self-service password / 2FA routes (`auth.demo_disable_admin_area`, checked in `api_routes_admin.py` and `api_routes_auth.py`). Users and backups keep their own flags (F-05, F-05b); all three are on in `DEMO_MODE` through `DEMO_HARDENING_MODE`. Do not document the flag as closing the whole admin area on its own.
 - `DEMO_HARDENING_MODE` is the master switch: when an unsafe flag is unset and hardening is on, `auth._hardening_overrides` returns the **safe** value. Explicit env vars always win.
 - Bcrypt cost 12 in `auth.hash_password`. Never lower it.
 - Unknown-username login paths still run `bcrypt.checkpw` against a dummy hash to keep timing comparable — keeps the username-enumeration defense in place.
 - `SIGNING_SECRET` env var is **required outside DEMO_MODE**: the app fails closed at startup if it's unset (no known default, no per-boot fallback in prod). Only `DEMO_MODE` may use a per-boot ephemeral secret (with a WARN log). Do not silently switch to a stable default.
-- `_AUTH_FREE_PATHS` and `_AUTH_FREE_BINARY_SUFFIXES` (`app/src/auth.py:221-240`) are the only auth-free allowlists. **Mutating requests** on a binary suffix are not auth-free even when public thumbs are on (`_is_auth_free` short-circuits on `method not in ("GET", "HEAD")`).
+- `_AUTH_FREE_PATHS` and `_AUTH_FREE_BINARY_SUFFIXES` (`app/src/auth.py`) are the only auth-free allowlists. **Mutating requests** on a binary suffix are not auth-free even when public thumbs are on (`_is_auth_free` short-circuits on `method not in ("GET", "HEAD")`).
 
 ### Adding a new binary-suffix endpoint
 
@@ -164,8 +168,8 @@ Thread it through `auth._hardening_overrides` so `DEMO_HARDENING_MODE=1` flips i
 
 | Task | Where it goes | What to also do |
 |---|---|---|
-| New HTTP route that returns JSON | `app/src/api.py` | Pick the right dep: `require_user` (any authed user), `require_role("read" \| "write" \| "admin")`. Add a test class in `tests/test_api.py`. |
-| New HTTP route that returns binary data | `app/src/api.py` | See §6. Use `signed_or_token`, or `_AUTH_FREE_BINARY_SUFFIXES` + gating + `TestBinaryEndpointAuth` test. |
+| New HTTP route that returns JSON | the matching `app/src/api_routes_*.py` | Pick the right dep: `require_user` (any authed user), `require_role("read" \| "write" \| "admin")`. Add a test class in `tests/test_api.py`. |
+| New HTTP route that returns binary data | `app/src/api_routes_binary.py` | See §6. Use `signed_or_token`, or `_AUTH_FREE_BINARY_SUFFIXES` + gating + `TestBinaryEndpointAuth` test. |
 | New env var | `app/src/config.Settings.__init__` | Document in `.env.example` (with default + comment) and `docs/reference/configuration.md` if user-visible. |
 | New store query | `app/src/store.py` | Parameterize, add a focused test in `tests/test_store.py`. |
 | New bridge helper | `bridge/src/helpers.ts` (pure) or `bridge/src/bridge.ts` (SDK-touching) | Add a `bridge/test/<name>.test.ts` if the pure side. |
@@ -198,7 +202,7 @@ Thread it through `auth._hardening_overrides` so `DEMO_HARDENING_MODE=1` flips i
 5. **Remove the `SIGNING_SECRET` warning** or switch `_signing_secret` to a stable default without an env-var override.
 6. **Add a new module-level singleton** without also resetting it in `tests/conftest.py::_reset_module_state`.
 7. **Raise `compose.yml` service resource limits** (`mem_limit`, `pids_limit`, `cpus: "2.0"` for `indexer`) without a perf-justified reason documented in the commit body.
-8. **Mutate a new env var at runtime** in `app/src/main.py` / `api.py` — `Settings` is read once at import. If you need a runtime-tunable, add it to `indexer.get_sync_config()` / `set_sync_config()` (the one runtime-overridable config surface) or document it as restart-required.
+8. **Mutate a new env var at runtime** in `app/src/main.py` / `api*.py` — `Settings` is read once at import. If you need a runtime-tunable, add it to `indexer.get_sync_config()` / `set_sync_config()` (the one runtime-overridable config surface) or document it as restart-required.
 9. **Use `shell=True` in subprocess calls** anywhere in `app/src/` or `scripts/`. Array-form args only.
 10. **Force-push, amend, or skip hooks.** If the user didn't ask, don't.
 11. **Invent a new branch / PR / issue** without the user explicitly asking. If the work is in-flight on a branch, continue on that branch; do not create parallel work.
@@ -238,19 +242,22 @@ When in doubt, these are the right files to read first:
 - `README.md` — product overview, capabilities matrix, links to the docs site.
 - `SECURITY_HARDENING.md` — threat model + the F-01…F-14 fix matrix. **Read before touching anything auth- or security-adjacent.**
 - `docs/reference/architecture.md` — the 30-second architecture diagram and the "why three containers" rationale.
-- `app/src/main.py:39-76` — `--create-admin` / `--reset-password` one-shot admin commands.
-- `app/src/indexer_main.py:34-99` — indexer process entry, signal handling, status server.
-- `app/src/indexer.py:810-862` — `start()` and the thread layout of the indexer.
-- `app/src/api.py` — single-file FastAPI app. Routes are roughly grouped: auth, photos, faces/people, search, admin, status, sign.
-- `app/src/auth.py:84-128` — `_hardening_overrides` and the secure-by-default contract.
-- `app/src/auth.py:221-260` — `_AUTH_FREE_PATHS`, `_AUTH_FREE_BINARY_SUFFIXES`, `_is_auth_free`.
-- `app/src/auth.py:262-334` — `signed_or_token` + `require_user`. Copy this pattern for any new binary route.
-- `app/src/store.py:14-56` — `_SCHEMA` (additive changes only).
-- `app/src/config.py:37-127` — every env var in one place.
+Anchors are symbol names, not line numbers: search for the symbol.
+
+- `app/src/main.py::_create_admin`, `_reset_password`, `_disable_2fa` — the `--create-admin` / `--reset-password` / `--disable-2fa` one-shot admin commands.
+- `app/src/indexer_main.py::main` — indexer process entry, signal handling, status server.
+- `app/src/indexer.py::start` — the thread layout of the indexer.
+- `app/src/api.py` — builds the FastAPI app (middlewares, routers, static mount) and re-exports shared names for the route modules and tests. Routes: `api_routes_auth.py` (auth, 2FA, sign), `api_routes_photos.py`, `api_routes_people.py`, `api_routes_search.py`, `api_routes_binary.py`, `api_routes_admin.py`, `api_routes_status.py`.
+- `app/src/api_common.py` — clamps (`_clamp_limit`, `_clamp_threshold`), `_bearer_is_valid`, shared serving helpers. `app/src/api_state.py` — TTL caches, locks, upload caps.
+- `app/src/auth.py::_hardening_overrides` — the secure-by-default contract.
+- `app/src/auth.py::_AUTH_FREE_PATHS`, `_AUTH_FREE_BINARY_SUFFIXES`, `_is_auth_free`.
+- `app/src/auth.py::signed_or_token`, `require_user` — copy this pattern for any new binary route.
+- `app/src/store.py::_SCHEMA` — additive changes only.
+- `app/src/config.py::Settings` — most env vars in one place. A few are read where they are used: `api_state.py` (upload caps, `FULL_SEMAPHORE_MAX`), `auth.py` (TTLs, demo flags, secrets), `store.py` (SQLite tuning), `sidecar.py`, `admin.py`, `api.py` (`EXPOSE_API_DOCS`).
 - `app/src/demo.py` — the `DEMO_MODE=1` substitute for the Proton bridge.
-- `tests/conftest.py:55-88` — the singleton-reset pattern to mimic when you add a new one.
-- `bridge/src/bridge.ts:31-60` — the boundary where SDK-touching code is allowed.
-- `bridge/src/helpers.ts:1-7` — the "pure helpers only" rule.
+- `tests/conftest.py::_reset_module_state` — the singleton-reset pattern to mimic when you add a new one.
+- `bridge/src/bridge.ts` (its import block) — the boundary where SDK-touching code is allowed.
+- `bridge/src/helpers.ts` (header comment) — the "pure helpers only" rule.
 - `compose.yml` — three-service layout, resource limits, `RUN_INDEXER` fallback.
 - `pyproject.toml` — ruff config, pytest config, coverage gate.
 - `.github/workflows/test.yml` — the CI commands an LLM should mirror locally.

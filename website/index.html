@@ -273,7 +273,7 @@
     <div class="load-grid">
       <div class="card">
         <h3>Hosted demo</h3>
-        <p>A running instance with a curated library of free CC0 and Unsplash photos.</p>
+        <p>A running instance with a curated library of freely licensed photos (Wikimedia Commons and Unsplash).</p>
         <dl class="kv">
           <dt>URL</dt><dd>protonface.mornati.ovh</dd>
           <dt>User</dt><dd>demo</dd>
@@ -285,10 +285,12 @@
         <h3>On your machine</h3>
         <p>Demo mode swaps the Proton bridge for the bundled fixture. Sign in at <code>localhost:8080</code> with <code>demo</code> / <code>proton-faces</code>.</p>
         <div class="term">
-          <button class="copy" type="button" data-copy="git clone https://github.com/mmornati/proton-faces.git&#10;cd proton-faces&#10;docker compose --profile demo up -d">Copy</button>
+          <button class="copy" type="button" data-copy="git clone https://github.com/mmornati/proton-faces.git&#10;cd proton-faces&#10;cp .env.example .env&#10;for v in BRIDGE_TOKEN INDEXER_TOKEN SIGNING_SECRET; do echo &quot;$v=$(openssl rand -hex 32)&quot; &gt;&gt; .env; done&#10;docker compose --profile demo up -d indexer-demo app-demo">Copy</button>
 <pre><span class="p">$ </span>git clone https://github.com/mmornati/proton-faces.git
 <span class="p">$ </span>cd proton-faces
-<span class="p">$ </span>docker compose --profile demo up -d
+<span class="p">$ </span>cp .env.example .env
+<span class="p">$ </span>for v in BRIDGE_TOKEN INDEXER_TOKEN SIGNING_SECRET; do echo "$v=$(openssl rand -hex 32)" &gt;&gt; .env; done
+<span class="p">$ </span>docker compose --profile demo up -d indexer-demo app-demo
 <span class="c"># open http://localhost:8080</span></pre>
         </div>
         <a class="btn" href="docs/getting-started/demo-mode/">Read the demo-mode guide <svg aria-hidden="true"><use href="#i-arrow"/></svg></a>

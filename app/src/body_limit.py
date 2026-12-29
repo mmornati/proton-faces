@@ -9,8 +9,10 @@ have FastAPI buffer + ``json.loads`` all of it. Two checks:
   and a 413 is raised once the limit is crossed (Starlette's exception
   middleware turns it into a response because nothing has been sent yet).
 
-Paths listed in ``exempt_prefixes`` (the multipart face-search upload,
-which enforces its own byte cap) bypass both checks.
+Paths listed in ``path_limits`` (the multipart face-search upload) get their
+own, larger ceiling instead of ``max_bytes``. They are never exempt: FastAPI
+parses a multipart body, spooling it to disk, before it resolves the auth
+dependency, so an unbounded path is an unauthenticated disk-fill.
 """
 from __future__ import annotations
 
@@ -20,24 +22,21 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 
 class BodyLimitMiddleware:
-    def __init__(self, app: ASGIApp, max_bytes: int, exempt_prefixes: tuple[str, ...] = ()) -> None:
+    def __init__(self, app: ASGIApp, max_bytes: int, path_limits: dict[str, int] | None = None) -> None:
         self.app = app
         self.max_bytes = max(1, int(max_bytes))
-        self.exempt_prefixes = exempt_prefixes
+        self.path_limits = {path: max(1, int(n)) for path, n in (path_limits or {}).items()}
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or scope.get("method") in ("GET", "HEAD", "OPTIONS"):
             await self.app(scope, receive, send)
             return
-        path = scope.get("path", "")
-        if any(path.startswith(p) for p in self.exempt_prefixes):
-            await self.app(scope, receive, send)
-            return
+        limit = self.path_limits.get(scope.get("path", ""), self.max_bytes)
         headers = Headers(scope=scope)
         declared = headers.get("content-length")
         if declared is not None:
             try:
-                if int(declared) > self.max_bytes:
+                if int(declared) > limit:
                     await self._reject(send)
                     return
             except ValueError:
@@ -45,7 +44,6 @@ class BodyLimitMiddleware:
                 return
 
         seen = 0
-        limit = self.max_bytes
 
         async def counting_receive():
             nonlocal seen

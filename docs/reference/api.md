@@ -11,16 +11,26 @@ Authentication is via `Authorization: Bearer <token>`. Get a token from `POST /a
 - Photo `uid` is a string (Proton's node uid).
 - Person `id` is an integer (SQLite autoincrement).
 - Errors are `{"detail": "<message>"}` with the appropriate HTTP status.
+- List routes clamp `limit` (default 200, maximum 500 unless stated) and similarity `threshold` values (minimum 0.2).
+- JSON bodies are capped at `MAX_JSON_BODY_BYTES` (256 KB); larger ones get `413`.
+- The interactive OpenAPI pages (`/docs`, `/redoc`, `/openapi.json`) are off unless `EXPOSE_API_DOCS=1`.
 
 ## Auth
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| POST | `/api/auth/login` | none | `{username, password}` → `{access_token, refresh_token, expires_in, user}`. Also sets the refresh token as the HttpOnly `pf_refresh` cookie (FP-1) |
+| POST | `/api/auth/login` | none | `{username, password}` → `{access_token, refresh_token, token_type, expires_in, user}`. Also sets the refresh token as the HttpOnly `pf_refresh` cookie (FP-1). When the account has 2FA on, the answer is `{2fa_required: true, pending_token, user}` instead and no token is issued: finish with `/api/auth/2fa/verify`. `429` after too many failures, `503` + `Retry-After` when too many logins are being checked at once |
+| POST | `/api/auth/2fa/verify` | none | Second login step: `{pending_token, code}` → the same token answer as a login without 2FA. The pending token expires after `AUTH_2FA_PENDING_TTL` |
 | POST | `/api/auth/refresh` | none | Reads the refresh token from the HttpOnly `pf_refresh` cookie, falls back to a `{refresh_token}` body. Rotates the refresh token (P-02) and re-sets the cookie → new `{access_token, refresh_token, user}` |
 | POST | `/api/auth/logout` | bearer | Revoke the access token and the HttpOnly refresh cookie's token (F-08), then clear the cookie |
-| GET | `/api/auth/me` | bearer | Current user (`{id, username, display_name, role}`) |
+| GET | `/api/auth/me` | bearer | Current user (`{id, username, display_name, role, admin_area, totp_enabled}`). `admin_area` is `false` when `DEMO_DISABLE_ADMIN_AREA` is on |
+| POST | `/api/auth/password` | bearer | Change your own password: `{current_password, new_password}` (8 characters minimum) → `{ok, revoked_sessions}`. Every other session of the user is revoked |
+| POST | `/api/auth/2fa/setup` | bearer | Start 2FA enrollment: `{password}` → `{secret, otpauth_uri, issuer}`. `409` when 2FA is already on |
+| POST | `/api/auth/2fa/confirm` | bearer | `{code}` from the authenticator app → `{ok, totp_enabled: true}` |
+| POST | `/api/auth/2fa/disable` | bearer | Turn your 2FA off with `{code}` or `{password}` |
 | GET | `/api/auth/limits` | none | Public; UI uses this for the login screen |
+
+`/api/auth/password` and the three bearer `2fa` routes answer `404` when `DEMO_DISABLE_ADMIN_AREA` is on (the public demo).
 
 ## Public status
 
@@ -28,6 +38,8 @@ Authentication is via `Authorization: Bearer <token>`. Get a token from `POST /a
 |--------|------|------|-------------|
 | GET | `/api/health` | none | `{ok: true, bridge: {reachable, loggedIn}}` |
 | GET | `/api/status` | none / any | Without a valid access token: `now` and bridge reachability only. With one: library stats, indexer state, disk usage and config (footer + `?` overlay data). With [`STATUS_TOKEN`](configuration.md): the same without config. |
+| GET | `/api/stats` | read | Library counts only (photos by status, faces, CLIP embeddings, people) |
+| GET | `/api/bridge_health` | read | Bridge reachability and session state, cached for 30 s |
 
 ## Photos
 
@@ -46,9 +58,10 @@ Authentication is via `Authorization: Bearer <token>`. Get a token from `POST /a
 | GET | `/api/photos/{uid}` | read | Single photo row |
 | GET | `/api/photos/{uid}/meta` | read | Full metadata + live Proton node info + album names |
 | GET | `/api/photos/{uid}/thumb` | bearer or signed URL (binary) | 512px WebP, immutable cache |
-| GET | `/api/photos/{uid}/full` | bearer or signed URL (binary) | Full-resolution stream (HTTP Range supported) |
-| POST | `/api/sign` | bearer | Returns `{sig, exp}` for a binary path (`/thumb`/`/full`/`/cover`/`/crop`), so `<img>`/`<video>` tags can append `?sig=&exp=` to URLs |
+| GET | `/api/photos/{uid}/full` | bearer or signed URL (binary) | Full-resolution stream (HTTP Range supported). `?download=1` adds `Content-Disposition: attachment` |
+| POST | `/api/sign` | bearer | `{paths: [...], ttl?}` → `{urls: [{path, sig, exp}], ttl}`. Each path must start with `/api/` and end in `/thumb`, `/full`, `/cover` or `/crop`; 1000 paths at most; `ttl` is clamped to 30–3600 s (default 300). Append `?sig=&exp=` to the path so `<img>`/`<video>` tags can load it. One invalid path rejects the whole request with `400` |
 | PATCH | `/api/photos/{uid}` | write | Toggle `favorited` / `archived` / `hidden` (any subset) |
+| POST | `/api/photos/bulk` | write | Apply one change to many photos: `{uids: [...], favorited?, archived?, add_tags?, remove_tags?}`, 500 uids at most. Unknown uids are skipped and counted in `missing` |
 | GET | `/api/photos/{uid}/faces` | read | All face rows for this photo |
 | GET | `/api/photos/{uid}/tags` | read | User tags |
 | PUT | `/api/photos/{uid}/tags` | write | Replace the tag list (`{tags: [...]}`) |
@@ -65,15 +78,15 @@ Authentication is via `Authorization: Bearer <token>`. Get a token from `POST /a
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| GET | `/api/albums` | read | `{albums: [{uid, name, photo_count, start_ts, end_ts, cover_url}]}` |
+| GET | `/api/albums?q=` | read | `{albums: [{uid, name, photo_count, start_ts, end_ts, cover_url}], total}`; `q` filters by name, `total` counts all albums |
 | GET | `/api/albums/{album_uid}/photos` | read | Photos in an album |
 
 ## Places
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| GET | `/api/places?limit=500` | read | `{places: [{place, city, count}]}` |
-| GET | `/api/map?limit=1000` | read | `{markers: [{place, city, count, lat, lng, thumb_url}]}` |
+| GET | `/api/places?limit=500&q=` | read | `{places: [{place, city, count}], total}` (`limit` up to 5000) |
+| GET | `/api/map?limit=1000&q=` | read | `{markers: [{place, city, count, lat, lng, thumb_url}]}` (`limit` up to 5000) |
 
 ## People & faces
 
@@ -86,13 +99,17 @@ Authentication is via `Authorization: Bearer <token>`. Get a token from `POST /a
 | GET | `/api/people/{id}/photos` | read | Photos containing this person |
 | GET | `/api/people/{id}/map` | read | Per-person map markers |
 | GET | `/api/people/duplicates?threshold=0.40&limit=50` | read | Suggested merges |
-| POST | `/api/people/{id}/name` | write | Rename (auto-merges if name exists) |
+| GET | `/api/people/suggested-merges?threshold=0.40&limit=50&offset=0` | read | People that have look-alikes, named first: `{people, total, named, limit, offset}` |
+| GET | `/api/people/{id}/similar?threshold=0.40&limit=50&offset=0` | read | People whose mean face embedding is close to this one: `{similar, total}` |
+| POST | `/api/people/{id}/name` | write | Rename (auto-merges if name exists, and then returns `undo_id`) |
 | PUT | `/api/people/{id}/aliases` | write | Replace a named person's other names `{aliases: [...]}` (20 at most) |
 | POST | `/api/people/{src}/merge` | write | Explicit merge `{target_id}`; returns `undo_id` |
+| POST | `/api/people/{id}/merge_all` | write | Merge the people in `{source_ids: [...]}` into `{id}`; returns `merged_count` and `undo_id` |
+| POST | `/api/people/{id}/merge_all_similar` | write | Merge every person similar to `{id}`: `{threshold?, max_sources?, dry_run?}`. `max_sources` is capped at 500; `dry_run: true` returns the candidate count without merging |
 | GET | `/api/people/merges?limit=20` | read | Merges of the last 30 days that can be undone |
 | POST | `/api/people/merges/{id}/undo` | write | Undo a merge; `409` when it can no longer be undone |
 | POST | `/api/people/{id}/split` | write | Move `{face_ids, name}` to a new person; returns `{new_person_id, moved}` |
-| GET | `/api/faces/unassigned?limit=500` | read | The unassigned queue |
+| GET | `/api/faces/unassigned?limit=200&offset=0` | read | The unassigned queue (`limit` up to 500) |
 | GET | `/api/faces/{id}/crop` | bearer or signed URL (binary) | Face-crop JPEG |
 | GET | `/api/faces/{id}/suggest?limit=5` | read | Ranked "who might this be" people (face→person-mean-embedding similarity) |
 | POST | `/api/faces/{id}/person` | write | Assign (`{person_id}` or `{name}`); propagation kicks in |
@@ -108,7 +125,7 @@ Authentication is via `Authorization: Bearer <token>`. Get a token from `POST /a
 | GET | `/api/searches` | read | Your saved searches |
 | POST | `/api/searches` | write | `{name, query: {q, people, place, tag, kind, from, to, fav}}`; the same name replaces it |
 | DELETE | `/api/searches/{id}` | write | Delete one of your saved searches |
-| POST | `/api/search/face` (multipart upload) | read | Face search by example |
+| POST | `/api/search/face` (multipart upload) | read | Face search by example. The file is capped at `FACE_SEARCH_MAX_UPLOAD_BYTES` (8 MB) and `FACE_SEARCH_MAX_IMAGE_PIXELS`; `413` beyond, also for an oversized request body before authentication |
 
 ## Admin: users
 
@@ -119,6 +136,9 @@ Authentication is via `Authorization: Bearer <token>`. Get a token from `POST /a
 | PATCH | `/api/admin/users/{id}` | admin | Edit display_name / role / disabled / password |
 | DELETE | `/api/admin/users/{id}` | admin | Delete a user (refuses to delete the last admin) |
 | POST | `/api/admin/users/{id}/logout` | admin | Revoke all that user's tokens |
+| POST | `/api/admin/users/{id}/2fa/disable` | admin | Force-disable a user's 2FA (lost authenticator) |
+
+These routes answer `404` when `DEMO_DISABLE_ADMIN_USER_MANAGEMENT` is on.
 
 ## Admin: server ops
 
@@ -131,17 +151,24 @@ Authentication is via `Authorization: Bearer <token>`. Get a token from `POST /a
 | POST | `/api/admin/backups/prune` | admin | Prune `{keep}` |
 | GET | `/api/admin/schedule` | admin | Read the auto-backup schedule |
 | PUT | `/api/admin/schedule` | admin | Update the schedule (`{enabled, hour, minute, keep}`); `400` with the rejected field names on invalid values |
-| POST | `/api/admin/checks` | admin | Run the seven health checks on demand |
+| GET | `/api/admin/sync` | admin | Sync state and settings: `{last_sync, last_sync_error, threads, tip_interval, config}` |
+| PUT | `/api/admin/sync` | admin | Update the sync settings (`enabled`, `tip_size`, `full_scan_interval`, `deletion_threshold`); stored on the indexer, no restart |
+| POST | `/api/admin/sync/trigger` | admin | Ask the indexer to run a full scan on its next sync-loop iteration |
+| POST | `/api/admin/checks` | admin | Run the eight health checks on demand |
+| GET | `/api/admin/bridge/cache` | admin | State of the Proton SDK cache files in the bridge; `502` when the bridge does not answer |
+| POST | `/api/admin/bridge/cache/clear` | admin | Delete the SDK cache files and restart the bridge |
 | POST | `/api/admin/people/gc-empty` | admin | Delete anonymous, face-less placeholder `people` rows (`{deleted: N, ok: true}`); idempotent sweep, never touches named people |
 | POST | `/api/admin/people/prune-small` | admin | Retroactively apply `MIN_CLUSTER_SIZE`: body `{min_photos?, dry_run?}`; deletes anonymous clusters with fewer photos than the threshold, releasing their faces to the unassigned queue. `dry_run: true` returns `candidate_count` only. Named people are never touched. |
 | POST | `/api/admin/db/compact` | admin | `VACUUM` the SQLite index and truncate the WAL; returns `before_bytes`, `after_bytes`, `reclaimed_bytes`. `409` while the indexer holds the write lock. |
+
+The backup routes answer `404` when `DEMO_DISABLE_BACKUPS` is on, the others when `DEMO_DISABLE_ADMIN_AREA` is on. See [Demo flags](configuration.md#demo-flags).
 
 ## Static
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | GET | `/` | none | The single-page web UI (vanilla JS) |
-| GET | `/assets/*` | none | JS / CSS / images |
+| GET | `/app.js`, `/i18n.js`, `/sw.js`, `/manifest.json`, `/vendor/*`, … | none | Static files, served from the root. There is no `/assets/` or `/static/` prefix |
 
 ## Example: search by face
 

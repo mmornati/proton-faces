@@ -269,11 +269,10 @@ def allow_public_thumbs() -> bool:
 
 
 def demo_disable_admin_user_management() -> bool:
-    """True to hide /api/admin/users from /docs + 404 the endpoints.
+    """True to 404 every /api/admin/users* endpoint.
 
-    Recommended ON for public demos so an attacker can't enumerate the admin
-    area from OpenAPI. The endpoints still work; they just don't appear in
-    the auto-generated docs.
+    Recommended ON for public demos, where the admin credentials are shared:
+    otherwise anyone holding them can mint a persistent account.
     """
     return _hardening_overrides("DEMO_DISABLE_ADMIN_USER_MANAGEMENT", False)
 
@@ -289,7 +288,10 @@ def demo_disable_backups() -> bool:
 
 
 def demo_disable_admin_area() -> bool:
-    """True to 404 every /api/admin/* route plus self-service account routes.
+    """True to 404 the admin area plus self-service account routes.
+
+    Covers every /api/admin/* route except users and backups, which have
+    their own flags (demo_disable_admin_user_management, demo_disable_backups).
 
     Public demos share one set of credentials, so anyone holding them can
     read operational state, change the shared password, or enroll 2FA on the
@@ -372,7 +374,7 @@ def make_signed_token(path: str, ttl_seconds: int = 300) -> tuple[str, int]:
 
     ``exp`` is quantized UP to the next hour boundary (but never earlier than
     ``now + ttl_seconds``). Because the binary endpoints are cached with
-    ``Cache-Control: public, max-age=31536000, immutable``, the old
+    ``Cache-Control: private, max-age=31536000, immutable``, the old
     ``now + ttl`` formula produced a fresh ``?sig=&exp=`` pair on every page
     load and browsers re-downloaded every thumbnail. Hour-quantized expiry
     keeps the URL byte-identical for the rest of the current hour, so those

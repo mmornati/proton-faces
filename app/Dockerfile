@@ -180,6 +180,12 @@ ENV PORT=8080
 
 EXPOSE 8080
 
+# A fresh named volume inherits the ownership of its mount point in the
+# image. Without this directory the volume is created root-owned and the
+# UID 1000 process dies on its first mkdir — the demo profile has no bridge
+# container to initialise the volume first.
+RUN mkdir -p /data && chown 1000:1000 /data
+
 USER 1000:1000
 
 CMD ["python", "main.py"]
