@@ -54,6 +54,7 @@ def api_admin_create_user(body: dict = Body(...),
     """Create a new user (admin only)."""
     if api.demo_disable_admin_user_management():
         raise HTTPException(404, "not found")
+    api._require_types(body, {"username": str, "display_name": str, "password": str, "role": str})
     username = (body.get("username") or "").strip()
     display_name = (body.get("display_name") or username).strip() or username
     password = body.get("password") or ""
@@ -82,6 +83,7 @@ def api_admin_patch_user(user_id: int, request: Request, body: dict = Body(...),
         raise HTTPException(404, "not found")
     if get_user_by_id(user_id) is None:
         raise HTTPException(404, "user not found")
+    api._require_types(body, {"display_name": str, "role": str, "disabled": bool, "password": str})
     display_name = body.get("display_name")
     role = body.get("role")
     disabled = body.get("disabled")

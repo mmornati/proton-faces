@@ -12,6 +12,7 @@ Defaults are the ones `compose.yml` applies. **In `.env`?** says whether setting
 | Variable | Default | In `.env`? | Description |
 |----------|---------|-----------|-------------|
 | `DATA_MOUNT` | named volume `data` | yes | Host path or `:volume` that backs `DATA_DIR`. On a server with a big disk, set `DATA_MOUNT=/srv/proton-faces/data`. The directory must be writable by UID 1000. |
+| `DEMO_DATA_MOUNT` | named volume `demo-data` | yes | Same as `DATA_MOUNT`, for the `indexer-demo` and `app-demo` services. Deliberately separate: the demo writes its fixture and a `demo` admin with a publicly known password into its index. Never point it at the production data. |
 | `AUTH_SESSION_MOUNT` | `./credentials/auth-session.json` | yes | Host path to the Proton session file (issue #32). The file is bind-mounted **only into the proton-bridge container** at `/data/auth-session.json` — the indexer and `app` containers have no path to it. The mount is writable because the SDK refreshes the file on disk. Override if your session lives elsewhere; the directory must be readable (and writable for refresh) by UID 1000. |
 | `PORT` | `8080` | yes | Host port the web UI binds to. |
 | `BIND_ADDRESS` | `0.0.0.0` | yes | Host address that port is published on. Behind a reverse proxy on the same host set `127.0.0.1`: a Docker-published port bypasses host firewalls such as ufw, so the default would also serve plain HTTP beside the proxy. |

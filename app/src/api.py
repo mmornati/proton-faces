@@ -49,7 +49,8 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 import clip
@@ -65,6 +66,8 @@ import telemetry
 from api_common import (  # noqa: F401  (re-exported for tests)
     _REFRESH_COOKIE,
     LIST_MAX_LIMIT,
+    LIST_MAX_OFFSET,
+    OVERFETCH_MAX_OFFSET,
     SEARCH_MAX_LIMIT,
     SEARCH_SORTS,
     THRESHOLD_MIN,
@@ -101,6 +104,7 @@ from api_common import (  # noqa: F401  (re-exported for tests)
     _people_cache_put_locked,
     _people_index,
     _photo_filters,
+    _require_types,
     _row_to_dict,
     _search_index_state,
     _search_results,
@@ -423,6 +427,15 @@ app = FastAPI(
     openapi_url="/openapi.json" if _EXPOSE_API_DOCS else None,
     telemetry=telemetry.FRAMEWORK_TELEMETRY_OFF,
 )
+
+
+
+@app.exception_handler(OverflowError)
+async def _integer_out_of_range(request: Request, exc: OverflowError) -> JSONResponse:
+    # SQLite integers are 64-bit; FastAPI accepts any Python int. An id,
+    # offset or timestamp beyond that range is a bad request, not a crash.
+    return JSONResponse({"detail": "integer out of range"}, status_code=400)
+
 
 app.add_middleware(CompressionMiddleware, minimum_size=1024)
 app.add_middleware(SecurityHeadersMiddleware)
