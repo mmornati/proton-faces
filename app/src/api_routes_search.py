@@ -77,6 +77,7 @@ def api_search(q: str = Query(..., max_length=300), limit: int = 60, offset: int
     model = api._serving_model()
     try:
         with telemetry.search_timer("text", "embed"):
+            api.note_model_use()
             vec = api.embed_text(parsed.text, model)
     except Exception as exc:
         log.warning("clip text embed failed: %s", exc)
@@ -194,6 +195,7 @@ def api_search_face(file: UploadFile = File(...),
     except Exception as exc:
         raise HTTPException(400, f"could not read image: {exc}")
     with telemetry.search_timer("face", "embed"):
+        api.note_model_use()
         emb = api.embed_query_face(bgr)
     if emb is None:
         raise HTTPException(404, "no face found in image")
