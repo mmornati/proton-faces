@@ -55,6 +55,7 @@ from fastapi.staticfiles import StaticFiles
 
 import clip
 import faces
+import model_idle
 import telemetry
 
 # --- Cross-router pure helpers --------------------------------------------
@@ -323,6 +324,7 @@ from clip import embed_text  # noqa: F401  (re-exported for tests)
 from config import settings
 from faces import embed_query_face  # noqa: F401  (re-exported for tests)
 from gzip_middleware import CompressionMiddleware
+from model_idle import note_use as note_model_use
 from security_headers import SecurityHeadersMiddleware
 
 # Re-export sidecar symbols that tests monkeypatch via `api.<name>`.
@@ -369,13 +371,18 @@ async def _lifespan(_: FastAPI):
 
     After the fail-closed check, each uvicorn worker pre-loads the ML
     sessions (issue #97) so the first /api/search and /api/search/face
-    don't pay a multi-second model load inside a user request.
+    don't pay a multi-second model load inside a user request. They are
+    released again after MODEL_IDLE_UNLOAD_SEC without a search.
     """
     require_signing_secret()
     telemetry.setup(telemetry.APP_SERVICE)
     _cap_threadpool()
     warm_models()
+    # RUN_INDEXER=1 shares the sessions with the indexer, which has its own release.
+    idle_stop = None if _indexer_is_local() else model_idle.start()
     yield
+    if idle_stop is not None:
+        idle_stop.set()
     telemetry.shutdown()
 
 
@@ -407,6 +414,7 @@ def warm_models() -> None:
     if not settings.warm_models:
         log.info("WARM_MODELS=0: skipping ML session warm-up")
         return
+    note_model_use()
     for name, fn in (
         ("clip", lambda: clip.warm_up_text(_serving_model())),
         ("insightface", faces.warm_up),

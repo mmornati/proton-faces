@@ -34,6 +34,7 @@ from cluster import _person_means_cached, cluster_once, match_person
 from config import settings
 from faces import detect_faces
 from geocode import reverse_geocode_many
+from model_idle import trim_heap as _trim_heap
 from sidecar import _sidecar_dir, open_staged_matrix, write_clip_sidecar, write_face_sidecar
 from store import (
     TransactionRollback,
@@ -789,16 +790,6 @@ def _release_idle_models(now: float | None = None) -> bool:
         return True
     finally:
         _models_idle_lock.release()
-
-
-def _trim_heap() -> None:
-    """Ask glibc to hand freed pages back to the OS (no-op elsewhere)."""
-    try:
-        import ctypes
-
-        ctypes.CDLL("libc.so.6").malloc_trim(0)
-    except Exception:
-        pass
 
 
 def _worker_loop() -> None:

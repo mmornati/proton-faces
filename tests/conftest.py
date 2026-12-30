@@ -32,6 +32,7 @@ import config  # noqa: E402
 import faces  # noqa: E402
 import full_cache  # noqa: E402
 import geocode  # noqa: E402
+import model_idle  # noqa: E402
 import store  # noqa: E402
 import telemetry  # noqa: E402
 
@@ -102,6 +103,7 @@ def _reset_module_state():
     bridge_client._async_client = None
     telemetry.shutdown()
     faces._app = None
+    model_idle._last_use_ts = 0.0
     geocode._rg = None
     try:
         import clip

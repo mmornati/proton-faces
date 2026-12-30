@@ -23,8 +23,9 @@ _app = None
 
 def _load():
     global _app
-    if _app is not None:
-        return _app
+    app = _app  # local: unload() may clear the global between test and return
+    if app is not None:
+        return app
     with _lock:
         if _app is not None:
             return _app

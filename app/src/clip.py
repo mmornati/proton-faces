@@ -97,8 +97,9 @@ def _siglip_session(name: str):
 
 def _load_siglip_vision():
     global _sess_svision
-    if _sess_svision is not None:
-        return _sess_svision
+    sess = _sess_svision  # local: unload() may clear the global between test and return
+    if sess is not None:
+        return sess
     with _lock:
         if _sess_svision is None:
             start = time.perf_counter()
@@ -120,8 +121,9 @@ def _load_tokenizer(path, max_length: int, pad: tuple[int, str] | None = None):
 
 def _load_siglip_text():
     global _sess_stext, _stokenizer
-    if _sess_stext is not None:
-        return _sess_stext, _stokenizer
+    sess, tokenizer = _sess_stext, _stokenizer
+    if sess is not None and tokenizer is not None:
+        return sess, tokenizer
     with _lock:
         if _sess_stext is None:
             start = time.perf_counter()
@@ -205,8 +207,9 @@ def _intra_op_threads() -> int:
 def _load_vision():
     """The image encoder. The indexer needs only this one."""
     global _sess_vision
-    if _sess_vision is not None:
-        return _sess_vision
+    sess = _sess_vision
+    if sess is not None:
+        return sess
     with _lock:
         if _sess_vision is not None:
             return _sess_vision
@@ -227,8 +230,9 @@ def _load_vision():
 def _load_text():
     """The text encoder and its tokenizer. The API needs only these."""
     global _sess_text, _tokenizer
-    if _sess_text is not None:
-        return _sess_text, _tokenizer
+    sess, tokenizer = _sess_text, _tokenizer
+    if sess is not None and tokenizer is not None:
+        return sess, tokenizer
     with _lock:
         if _sess_text is not None:
             return _sess_text, _tokenizer
@@ -251,8 +255,9 @@ def _load_text():
 def _load_mtext():
     """The multilingual text encoder: ONNX session, tokenizer, projection."""
     global _sess_mtext, _mtokenizer, _mproj
-    if _sess_mtext is not None:
-        return _sess_mtext, _mtokenizer, _mproj
+    loaded = _sess_mtext, _mtokenizer, _mproj
+    if all(x is not None for x in loaded):
+        return loaded
     with _lock:
         if _sess_mtext is not None:
             return _sess_mtext, _mtokenizer, _mproj
