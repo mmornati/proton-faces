@@ -6,6 +6,10 @@ Releases are cut by pushing a `v*` tag (or running the **Release** workflow with
 
 ## Unreleased
 
+## 1.9.2 — 2026-12-30
+
+Highlights: the app gives its memory back when nobody searches. No new feature.
+
 ### Changed
 
 - The app releases its search models (text encoder + InsightFace) after `MODEL_IDLE_UNLOAD_SEC` (default 15 min) without a search, as the indexer already did. The first search after a pause reloads them and takes longer; set `MODEL_IDLE_UNLOAD_SEC=0` on the `app` service to keep them loaded.
